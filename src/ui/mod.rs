@@ -1,0 +1,388 @@
+//! The window: a list of devices on the left, the selected one on the right.
+
+mod detail;
+mod list;
+pub mod theme;
+
+use crate::actions;
+use crate::model::{Action, Device, Stage};
+use crate::net::{self, Network};
+use crate::nmap::Nmap;
+use crate::scan::{self, Event, Scan};
+use eframe::egui::{
+    self, Align, Align2, Button, CentralPanel, Color32, Frame, Label, Layout, Margin, Panel, RichText, Sense,
+    Stroke, Ui, vec2,
+};
+use std::net::Ipv4Addr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use theme::{icon, palette};
+
+#[derive(Default)]
+pub struct Options {
+    pub demo: bool,
+    pub light: bool,
+    pub select: Option<usize>,
+    pub screenshot: Option<std::path::PathBuf>,
+}
+
+pub struct App {
+    networks: Vec<Network>,
+    network: usize,
+    nmap: Option<Nmap>,
+    scan: Option<Scan>,
+    deep: Option<(Ipv4Addr, Scan)>,
+    discovering: bool,
+    scanned: bool,
+    devices: Vec<Device>,
+    selected: Option<Ipv4Addr>,
+    search: String,
+    problem: Option<String>,
+    toast: Option<(String, Instant)>,
+    screenshot: Option<std::path::PathBuf>,
+    frames: u32,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, options: Options) -> Self {
+        theme::install(&cc.egui_ctx);
+        if options.light {
+            cc.egui_ctx.set_theme(egui::Theme::Light);
+        } else if options.demo {
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
+        }
+        let mut app = Self {
+            networks: if options.demo { vec![demo_network()] } else { net::networks() },
+            network: 0,
+            nmap: None,
+            scan: None,
+            deep: None,
+            discovering: false,
+            scanned: false,
+            devices: Vec::new(),
+            selected: None,
+            search: String::new(),
+            problem: None,
+            toast: None,
+            screenshot: options.screenshot,
+            frames: 0,
+        };
+        if options.demo
+            && let Some(index) = options.select
+        {
+            app.devices = crate::demo::devices();
+            app.scanned = true;
+            app.selected = app.devices.get(index).map(|d| d.ip);
+        }
+        app
+    }
+
+    fn start_scan(&mut self, ctx: &egui::Context) {
+        let Some(network) = self.networks.get(self.network).cloned() else { return };
+        self.devices.clear();
+        self.selected = None;
+        self.deep = None;
+        self.problem = None;
+        self.scanned = true;
+        self.discovering = true;
+        self.scan = Some(scan::network(network, self.nmap.clone(), notifier(ctx)));
+    }
+
+    fn stop_scan(&mut self) {
+        // Dropping the scan ends its Nmap processes.
+        self.scan = None;
+        self.discovering = false;
+        for device in &mut self.devices {
+            device.stage = Stage::Done;
+        }
+    }
+
+    fn receive(&mut self) {
+        let mut events = Vec::new();
+        if let Some(scan) = &self.scan {
+            events.extend(scan.events.try_iter().map(|e| (true, e)));
+        }
+        if let Some((_, scan)) = &self.deep {
+            events.extend(scan.events.try_iter().map(|e| (false, e)));
+        }
+        for (main, event) in events {
+            match event {
+                Event::NmapReady(Ok(nmap)) => self.nmap = Some(nmap),
+                Event::NmapReady(Err(e)) | Event::Problem(e) => self.problem = Some(e),
+                Event::Discovering => self.discovering = true,
+                Event::Found(devices) => {
+                    self.discovering = false;
+                    self.selected =
+                        devices.iter().find(|d| d.evidence.is_gateway).or(devices.first()).map(|d| d.ip);
+                    self.devices = devices;
+                }
+                Event::Updated(device) => match self.devices.iter_mut().find(|d| d.ip == device.ip) {
+                    Some(known) => *known = device,
+                    None => self.devices.push(device),
+                },
+                Event::Finished if main => {
+                    self.scan = None;
+                    self.discovering = false;
+                }
+                Event::Finished => self.deep = None,
+            }
+        }
+    }
+
+    fn act(&mut self, ctx: &egui::Context, action: &Action) {
+        if let Action::Copy(text) = action {
+            ctx.copy_text(text.clone());
+        }
+        let message = match actions::run(action) {
+            Ok(message) => message,
+            Err(e) => format!("That did not work: {e}"),
+        };
+        self.toast = Some((message, Instant::now()));
+    }
+
+    fn top_bar(&mut self, ui: &mut Ui) {
+        let p = palette(ui);
+        let frame = Frame::new().fill(p.panel).inner_margin(Margin::symmetric(20, 12));
+        Panel::top("top").frame(frame).show_separator_line(false).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(36.0);
+                ui.label(RichText::new("NetLantern").font(theme::strong(20.0)).color(p.text));
+                ui.add_space(16.0);
+                self.network_picker(ui);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let dark = ui.visuals().dark_mode;
+                    let (glyph, hint) =
+                        if dark { (icon::SUN, "Light theme") } else { (icon::MOON, "Dark theme") };
+                    let toggle =
+                        Button::new(RichText::new(glyph).font(theme::icons(16.0))).min_size(vec2(36.0, 36.0));
+                    let response = ui.add(toggle).on_hover_text(hint);
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
+                    if response.clicked() {
+                        ui.ctx().set_theme(if dark { egui::Theme::Light } else { egui::Theme::Dark });
+                    }
+                    if self.scan.is_some() {
+                        if ui.add(Button::new("Stop").min_size(vec2(110.0, 36.0))).clicked() {
+                            self.stop_scan();
+                        }
+                    } else if self.scanned && primary(ui, "Scan again", 110.0).clicked() {
+                        let ctx = ui.ctx().clone();
+                        self.start_scan(&ctx);
+                    }
+                });
+            });
+        });
+        self.progress(ui);
+    }
+
+    fn network_picker(&mut self, ui: &mut Ui) {
+        let label = |n: &Network| format!("{}  ·  {}", n.adapter, n.cidr());
+        let Some(current) = self.networks.get(self.network) else {
+            ui.label(RichText::new("No network connection").color(palette(ui).muted));
+            return;
+        };
+        ui.add_enabled_ui(self.scan.is_none(), |ui| {
+            egui::ComboBox::from_id_salt("network").width(260.0).selected_text(label(current)).show_ui(
+                ui,
+                |ui| {
+                    for (i, n) in self.networks.iter().enumerate() {
+                        ui.selectable_value(&mut self.network, i, label(n));
+                    }
+                },
+            );
+        });
+    }
+
+    /// A thin line under the top bar that fills up while devices are identified.
+    fn progress(&self, ui: &mut Ui) {
+        let p = palette(ui);
+        Panel::top("progress").exact_size(3.0).frame(Frame::new()).show_separator_line(false).show(
+            ui,
+            |ui| {
+                let rect = ui.max_rect();
+                ui.painter().rect_filled(rect, 0.0, p.line);
+                if self.scan.is_none() {
+                    return;
+                }
+                let mut bar = rect;
+                if self.discovering || self.devices.is_empty() {
+                    let t = (ui.input(|i| i.time) * 0.6).fract() as f32;
+                    let width = rect.width() * 0.25;
+                    bar.min.x = rect.left() + (rect.width() + width) * t - width;
+                    bar.max.x = bar.min.x + width;
+                    ui.ctx().request_repaint_after(Duration::from_millis(33));
+                } else {
+                    let done = self.devices.iter().filter(|d| d.stage == Stage::Done).count();
+                    let part = done as f32 / self.devices.len() as f32;
+                    bar.max.x = rect.left()
+                        + rect.width()
+                            * ui.ctx().animate_value_with_time(ui.scope_id().with("bar"), part, 0.3);
+                }
+                ui.painter().rect_filled(bar.intersect(rect), 0.0, p.glow);
+            },
+        );
+    }
+
+    /// Shown before the first scan and while the first devices are being found.
+    fn welcome(&mut self, ui: &mut Ui) {
+        let p = palette(ui);
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() * 0.5 - 210.0).max(20.0));
+            lantern(ui, p, self.discovering);
+            ui.add_space(20.0);
+            if self.discovering {
+                ui.label(RichText::new("Looking for devices").font(theme::strong(26.0)).color(p.text));
+                ui.label(RichText::new("This takes about ten seconds.").color(p.muted));
+                return;
+            }
+            if self.scan.is_some() {
+                ui.label(RichText::new("Getting ready").font(theme::strong(26.0)).color(p.text));
+                ui.label(
+                    RichText::new("Unpacking the scanner. This is slower only the first time.")
+                        .color(p.muted),
+                );
+                return;
+            }
+            ui.label(RichText::new("See what is on your network").font(theme::strong(26.0)).color(p.text));
+            ui.label(RichText::new("Find every device and what you can do with it.").color(p.muted));
+            ui.add_space(18.0);
+            if self.networks.is_empty() {
+                ui.label("Connect to Wi-Fi or plug in a cable, then try again.");
+                if primary(ui, "Try again", 160.0).clicked() {
+                    self.networks = net::networks();
+                }
+            } else if primary(ui, "Scan network", 180.0).clicked() {
+                let ctx = ui.ctx().clone();
+                self.start_scan(&ctx);
+            }
+            ui.add_space(14.0);
+            ui.label(
+                RichText::new("Scan only networks you own or have permission to scan.")
+                    .small()
+                    .color(p.muted),
+            );
+        });
+    }
+
+    fn toast(&mut self, ui: &Ui) {
+        const SHOWN: Duration = Duration::from_secs(4);
+        let Some((message, since)) = &self.toast else { return };
+        if since.elapsed() > SHOWN {
+            self.toast = None;
+            return;
+        }
+        let p = palette(ui);
+        egui::Area::new(egui::Id::unique("toast"))
+            .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0))
+            .order(egui::Order::Foreground)
+            .show(ui.ctx(), |ui| {
+                Frame::new().fill(p.text).corner_radius(8).inner_margin(Margin::symmetric(18, 11)).show(
+                    ui,
+                    |ui| {
+                        ui.add(Label::new(RichText::new(message).color(p.panel)).extend());
+                    },
+                );
+            });
+        ui.ctx().request_repaint_after(SHOWN.saturating_sub(since.elapsed()));
+    }
+
+    /// Saves a picture of the window and closes it. Used for the README.
+    fn take_screenshot(&mut self, ui: &Ui) {
+        self.frames += 1;
+        if self.screenshot.is_none() {
+            return;
+        }
+        ui.ctx().request_repaint();
+        if self.frames == 20
+            && let Some(path) = self.screenshot.clone()
+        {
+            let ctx = ui.ctx().clone();
+            let callback = egui::ScreenshotCallback::new(move |image| {
+                if let Err(e) = save_png(&path, &image) {
+                    eprintln!("Could not save {}: {e}", path.display());
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            });
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Screenshot(callback));
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.receive();
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let p = palette(ui);
+        ui.painter().rect_filled(ui.max_rect(), 0.0, p.back);
+        self.top_bar(ui);
+        if self.devices.is_empty() {
+            CentralPanel::default()
+                .frame(Frame::new().fill(p.back).inner_margin(24))
+                .show(ui, |ui| self.welcome(ui));
+        } else {
+            Panel::left("devices")
+                .default_size(340.0)
+                .resizable(true)
+                .frame(Frame::new().fill(p.panel).inner_margin(Margin::symmetric(12, 14)))
+                .show(ui, |ui| self.device_list(ui));
+            CentralPanel::default().frame(Frame::new().fill(p.back)).show(ui, |ui| self.device_detail(ui));
+        }
+        self.toast(ui);
+        self.take_screenshot(ui);
+    }
+}
+
+fn notifier(ctx: &egui::Context) -> Arc<dyn Fn() + Send + Sync> {
+    let ctx = ctx.clone();
+    Arc::new(move || ctx.request_repaint())
+}
+
+fn primary(ui: &mut Ui, text: &str, width: f32) -> egui::Response {
+    let p = palette(ui);
+    ui.add(
+        Button::new(RichText::new(text).font(theme::strong(14.5)).color(p.on_glow))
+            .fill(p.glow)
+            .stroke(Stroke::NONE)
+            .min_size(vec2(width, 36.0)),
+    )
+}
+
+/// The app's sign: a light with rings around it. The rings travel outwards
+/// while the network is being searched.
+fn lantern(ui: &mut Ui, p: theme::Palette, searching: bool) {
+    let (rect, _) = ui.allocate_exact_size(vec2(180.0, 180.0), Sense::hover());
+    let time = if searching { ui.input(|i| i.time) as f32 * 0.35 } else { 0.0 };
+    for ring in 0..3 {
+        let t = (ring as f32 / 3.0 + time).fract();
+        let color = p.glow.gamma_multiply(0.55 * (1.0 - t));
+        ui.painter().circle_stroke(rect.center(), 26.0 + 62.0 * t, Stroke::new(2.0, color));
+    }
+    ui.painter().circle_filled(rect.center(), 20.0, p.glow);
+    if searching {
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
+    }
+}
+
+fn icon_text(ui: &Ui, at: egui::Pos2, glyph: &str, size: f32, color: Color32) {
+    ui.painter().text(at, Align2::CENTER_CENTER, glyph, theme::icons(size), color);
+}
+
+fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
+    let mut encoder = png::Encoder::new(file, image.resolution()[0] as u32, image.resolution()[1] as u32);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let bytes: Vec<u8> = image.pixels().iter().flat_map(|c| c.to_array()).collect();
+    encoder.write_header()?.write_image_data(&bytes)?;
+    Ok(())
+}
+
+fn demo_network() -> Network {
+    Network {
+        adapter: "Wi-Fi".into(),
+        ip: Ipv4Addr::new(192, 0, 2, 10),
+        prefix: 24,
+        gateway: Some(Ipv4Addr::new(192, 0, 2, 1)),
+    }
+}

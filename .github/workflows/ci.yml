@@ -13,6 +13,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup target add x86_64-pc-windows-msvc
+      - run: rustup component add clippy
+      - run: cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings
       - run: cargo test --locked --target x86_64-pc-windows-msvc
       - run: ./scripts/build-release.ps1
         shell: pwsh

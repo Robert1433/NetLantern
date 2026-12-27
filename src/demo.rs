@@ -182,6 +182,7 @@ pub fn audit() -> Audit {
         Ipv4Addr::new(192, 0, 2, 14),
         Annotation {
             name: "Front desk PC".into(),
+            kind: None,
             notes: "Reception, ground floor. Remote Desktop should be limited to the office network.".into(),
             logins: vec![login],
             edited: 0,

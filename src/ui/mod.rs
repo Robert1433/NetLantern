@@ -382,6 +382,8 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.receive();
+        // Scan results arrive without the user's categories, and notes can change them.
+        self.audit.apply_kinds(&mut self.devices);
         self.save_when_due(ctx);
     }
 

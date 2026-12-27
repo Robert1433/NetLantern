@@ -214,12 +214,8 @@ fn supply(ui: &mut Ui, p: Palette, s: &Supply) {
 
 fn details(ui: &mut Ui, p: Palette, device: &Device) {
     ui.spacing_mut().interact_size.y = 20.0;
-    let mut rows = device.report.facts.clone();
-    if !device.report.reasons.is_empty() {
-        rows.push(("How it was recognised".into(), device.report.reasons.join(". ") + "."));
-    }
     Grid::new(("facts", device.ip)).num_columns(2).spacing(vec2(24.0, 8.0)).show(ui, |ui| {
-        for (key, value) in rows {
+        for (key, value) in &device.report.facts {
             ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
                 ui.set_min_width(150.0);
                 ui.label(RichText::new(key).color(p.muted));

@@ -1,0 +1,7 @@
+/target
+/dist
+# Scan results and captures can contain private network details.
+*.xml
+*.pcap
+*.pcapng
+/scans

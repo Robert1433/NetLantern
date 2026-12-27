@@ -37,10 +37,11 @@ A home network usually takes less than a minute. Phones that are asleep may appe
 ![Notes and a login for a device](docs/notes.png)
 
 - **Your notes.** Give any device your own name, a description and as many logins as you need.
+- **Category.** NetLantern shows why it put a device in a category. If it is wrong, pick the right one from the list. The actions change to match.
 - **Audit name.** Select **Save this audit**, or just write a note, and the scan is saved. Change its name above the device list.
 - **Saved audits.** Open, rename or delete earlier audits. Changes are saved as you type.
 
-Each scan is a separate audit. When a new scan finds a device that you already have notes for, NetLantern copies the latest notes and logins to it and shows which audit they come from. Earlier audits stay as they were. The new audit is saved once you change something or select **Save this audit**.
+Each scan is a separate audit. When a new scan finds a device that you already have notes for, NetLantern copies the latest notes, category and logins to it and shows which audit they come from. Earlier audits stay as they were. The new audit is saved once you change something or select **Save this audit**.
 
 Devices are recognised by their MAC address, not by their IP address, because many networks use the same IP addresses. Notes are therefore not copied to devices that change their MAC address, such as some phones, or to devices behind another router, whose MAC address is not visible.
 
@@ -71,7 +72,7 @@ NetLantern has no telemetry, no account and no server. It talks only to devices 
 
 1. **Finding devices.** Nmap host discovery, ARP, UPnP and mDNS run side by side, because each one finds devices that the others miss.
 2. **Identifying them.** Nmap checks a list of telling ports on each device. NetLantern then asks the device to describe itself, for example over the Internet Printing Protocol or a TV's own information page.
-3. **Explaining them.** Rules in [`src/classify.rs`](src/classify.rs) turn those findings into a category, a list of actions and a list of warnings.
+3. **Explaining them.** Rules in [`src/classify.rs`](src/classify.rs) turn those findings into a category, a list of actions and a list of warnings. Every clue counts towards a category, and the one with the most points wins. With too few clues, the device stays unknown.
 
 NetLantern only reads what devices tell every visitor. It never tries to log in, not even anonymously, and it changes no settings. Logins that you write down are only stored, never used. The bundled Nmap contains only the 21 identification scripts that NetLantern uses, and no password lists. A port scan is still visible to security software, and very old or sensitive equipment can react badly to one.
 

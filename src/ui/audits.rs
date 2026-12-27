@@ -3,10 +3,10 @@
 use super::theme::{self, Palette, palette};
 use super::{App, View, primary};
 use crate::history::{Annotation, Audit, Login, Summary};
-use crate::model::Device;
+use crate::model::{Device, Kind, Stage};
 use crate::win;
 use eframe::egui::{
-    self, Align, Button, Frame, Label, Layout, Margin, RichText, ScrollArea, TextEdit, Ui, vec2,
+    self, Align, Button, ComboBox, Frame, Label, Layout, Margin, RichText, ScrollArea, TextEdit, Ui, vec2,
 };
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
@@ -161,6 +161,7 @@ impl App {
             }
             let name = TextEdit::singleline(&mut note.name).hint_text(&*device.report.name);
             field(ui, p, "Name", name);
+            category(ui, p, device, &mut note.kind);
             let notes = TextEdit::multiline(&mut note.notes)
                 .hint_text("Where it is, who looks after it, what you found")
                 .desired_rows(2);
@@ -190,6 +191,7 @@ impl App {
                 note.edited = win::now();
             }
             self.audit.annotations.insert(ip, note);
+            self.audit.apply_kinds(&mut self.devices);
             self.touch();
         }
     }
@@ -335,14 +337,58 @@ fn name_for_screen_readers(response: &egui::Response, name: &str) {
 }
 
 fn field(ui: &mut Ui, p: Palette, label: &str, edit: TextEdit<'_>) {
+    labelled(ui, p, label, |ui| {
+        let response = ui.add(edit.margin(vec2(10.0, 7.0)).desired_width(f32::INFINITY));
+        name_for_screen_readers(&response, label);
+    });
+}
+
+fn labelled(ui: &mut Ui, p: Palette, label: &str, content: impl FnOnce(&mut Ui)) {
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(vec2(LABEL_WIDTH, 32.0), Layout::left_to_right(Align::Center), |ui| {
             ui.set_width(LABEL_WIDTH);
             ui.label(RichText::new(label).color(p.muted));
         });
-        let response = ui.add(edit.margin(vec2(10.0, 7.0)).desired_width(f32::INFINITY));
-        name_for_screen_readers(&response, label);
+        content(ui);
     });
+}
+
+/// The category with the reasons for it, and the user's way to correct it.
+fn category(ui: &mut Ui, p: Palette, device: &Device, chosen: &mut Option<Kind>) {
+    let automatic = format!("Automatic ({})", device.report.guess.label());
+    labelled(ui, p, "Category", |ui| {
+        ui.vertical(|ui| {
+            let selected = chosen.map_or_else(|| automatic.clone(), |k| k.label().to_owned());
+            let list = ComboBox::from_id_salt(("category", device.ip))
+                .selected_text(selected)
+                .width(260.0)
+                .height(460.0)
+                .show_ui(ui, |ui| {
+                    let mut picked = ui.selectable_value(chosen, None, automatic).clicked();
+                    for kind in Kind::ALL {
+                        picked |= ui.selectable_value(chosen, Some(kind), kind.label()).clicked();
+                    }
+                    // Choosing with the keyboard would leave the list open.
+                    if picked {
+                        ui.close();
+                    }
+                });
+            name_for_screen_readers(&list.response, "Category");
+            ui.add(Label::new(RichText::new(explain(device, *chosen)).small().color(p.muted)).wrap());
+            ui.add_space(4.0);
+        });
+    });
+}
+
+fn explain(device: &Device, chosen: Option<Kind>) -> String {
+    let (guess, reasons) = (device.report.guess, device.report.reasons.join(". "));
+    match (chosen.is_some(), guess == Kind::Unknown) {
+        (true, true) => "Chosen by you. NetLantern did not recognise it.".into(),
+        (true, false) => format!("Chosen by you. NetLantern recognised: {}. {reasons}.", guess.label()),
+        (false, true) if device.stage != Stage::Done => "Still checking this device.".into(),
+        (false, true) => "Not enough clues to recognise it. Choose a category if you know what it is.".into(),
+        (false, false) => format!("Why: {reasons}."),
+    }
 }
 
 fn history_row(

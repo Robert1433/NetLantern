@@ -15,7 +15,8 @@ pub fn is_random_mac(mac: &Mac) -> bool {
     mac[0] & 0x02 != 0
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// Saved in audits by name, so do not rename these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Kind {
     Router,
     Computer,
@@ -238,8 +239,11 @@ pub struct Capability {
 /// Interpretation of the evidence, ready to show.
 #[derive(Clone, Debug)]
 pub struct Report {
+    /// The user's choice, or `guess` if there is none.
     pub kind: Kind,
-    /// Why the device was put in this category.
+    /// What the evidence suggests.
+    pub guess: Kind,
+    /// Why the evidence suggests that, strongest reason first.
     pub reasons: Vec<String>,
     pub name: String,
     pub model: String,
@@ -261,12 +265,22 @@ pub struct Device {
     pub ip: Ipv4Addr,
     pub stage: Stage,
     pub evidence: Evidence,
+    /// The category the user picked, if any.
+    pub chosen: Option<Kind>,
     pub report: Report,
 }
 
 impl Device {
     pub fn new(ip: Ipv4Addr, evidence: Evidence, stage: Stage) -> Self {
-        let report = crate::classify::interpret(ip, &evidence);
-        Self { ip, stage, evidence, report }
+        let report = crate::classify::interpret(ip, &evidence, None);
+        Self { ip, stage, evidence, chosen: None, report }
+    }
+
+    /// Uses the user's category, or goes back to the recognised one.
+    pub fn choose(&mut self, kind: Option<Kind>) {
+        if self.chosen != kind {
+            self.chosen = kind;
+            self.report = crate::classify::interpret(self.ip, &self.evidence, kind);
+        }
     }
 }

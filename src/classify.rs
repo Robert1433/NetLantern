@@ -4,11 +4,14 @@
 use crate::model::*;
 use std::net::Ipv4Addr;
 
-pub fn interpret(ip: Ipv4Addr, e: &Evidence) -> Report {
-    let (kind, reasons) = classify(e);
+/// `chosen` is the user's own category, which also decides what is offered.
+pub fn interpret(ip: Ipv4Addr, e: &Evidence, chosen: Option<Kind>) -> Report {
+    let (guess, reasons) = classify(e);
+    let kind = chosen.unwrap_or(guess);
     let platform = tv_platform(e);
     Report {
         kind,
+        guess,
         reasons,
         name: name(e, kind),
         model: model(e),
@@ -36,7 +39,14 @@ impl Votes {
         }
         let mut votes: Vec<_> = self.0.into_iter().filter(|v| v.0 == best).collect();
         votes.sort_by_key(|v| -v.1);
-        (best, votes.into_iter().map(|v| v.2).collect())
+        // Different clues can say the same thing.
+        let mut reasons: Vec<String> = Vec::new();
+        for (_, _, reason) in votes {
+            if !reasons.contains(&reason) {
+                reasons.push(reason);
+            }
+        }
+        (best, reasons)
     }
 }
 
@@ -346,12 +356,17 @@ fn by_words(e: &Evidence, v: &mut Votes) {
     ];
     for (kind, words, points, makers, maker_points) in RULES {
         if words.iter().any(|w| names.contains(w)) {
-            v.add(*kind, *points, format!("Its name or model suggests a {}", lower_label(*kind)));
+            v.add(*kind, *points, format!("Its name or model suggests {}", with_article(*kind)));
         }
         if makers.iter().any(|m| vendor.contains(m)) {
             v.add(*kind, *maker_points, format!("Made by {}", e.vendor));
         }
     }
+}
+
+fn with_article(kind: Kind) -> String {
+    let label = lower_label(kind);
+    if kind == Kind::Network { label } else { format!("a {label}") }
 }
 
 fn lower_label(kind: Kind) -> String {
@@ -968,7 +983,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let r = interpret(IP, &e);
+        let r = interpret(IP, &e, None);
         assert_eq!(r.kind, Kind::Printer);
         assert_eq!(r.model, "Example Jet");
         assert!(has(&r, &Action::PrinterSettings));
@@ -988,7 +1003,7 @@ mod tests {
             }),
             ..Default::default()
         };
-        let r = interpret(IP, &e);
+        let r = interpret(IP, &e, None);
         assert_eq!(r.kind, Kind::Tv);
         assert_eq!(r.name, "Living room");
         assert_eq!(r.remote.0, Readiness::NeedsSetup);
@@ -1001,11 +1016,11 @@ mod tests {
         let mut windows = port(135, "msrpc");
         windows.os_type = "Windows".into();
         let mut e = Evidence { ports: vec![windows], ..Default::default() };
-        let r = interpret(IP, &e);
+        let r = interpret(IP, &e, None);
         assert_eq!(r.kind, Kind::Computer);
         assert_eq!(r.remote.0, Readiness::No);
         e.ports.push(port(3389, "ms-wbt-server"));
-        let r = interpret(IP, &e);
+        let r = interpret(IP, &e, None);
         assert_eq!(r.remote.0, Readiness::Ready);
         assert!(has(&r, &Action::RemoteDesktop(IP)));
     }
@@ -1017,14 +1032,14 @@ mod tests {
             ports: vec![port(445, ""), port(631, "ipp"), port(22, "ssh")],
             ..Default::default()
         };
-        assert_eq!(interpret(IP, &e).kind, Kind::Router);
+        assert_eq!(interpret(IP, &e, None).kind, Kind::Router);
     }
 
     #[test]
     fn unconfirmed_web_ports_are_not_offered() {
         let mut e = Evidence { ports: vec![port(8000, "http-alt")], ..Default::default() };
         e.ports[0].confirmed = false;
-        let r = interpret(IP, &e);
+        let r = interpret(IP, &e, None);
         assert_eq!(r.remote.0, Readiness::No);
         assert!(r.capabilities.is_empty());
     }
@@ -1033,15 +1048,37 @@ mod tests {
     fn error_pages_are_not_offered() {
         let mut e = Evidence { ports: vec![port(8080, "http")], ..Default::default() };
         e.ports[0].scripts.push(("http-title".into(), "404 - Not Found".into()));
-        assert!(interpret(IP, &e).capabilities.is_empty());
+        assert!(interpret(IP, &e, None).capabilities.is_empty());
         e.ports[0].scripts[0].1 = "Welcome".into();
-        assert!(has(&interpret(IP, &e), &Action::OpenUrl("http://192.0.2.20:8080/".into())));
+        assert!(has(&interpret(IP, &e, None), &Action::OpenUrl("http://192.0.2.20:8080/".into())));
     }
 
     #[test]
     fn random_address_alone_suggests_a_phone() {
         let e = Evidence { mac: Some([0x02, 0, 0, 0, 0, 1]), ..Default::default() };
-        assert_eq!(interpret(IP, &e).kind, Kind::Phone);
-        assert_eq!(interpret(IP, &Evidence::default()).kind, Kind::Unknown);
+        assert_eq!(interpret(IP, &e, None).kind, Kind::Phone);
+        assert_eq!(interpret(IP, &Evidence::default(), None).kind, Kind::Unknown);
+    }
+
+    #[test]
+    fn the_users_category_decides_what_is_offered() {
+        let e = Evidence { ports: vec![port(22, "ssh"), port(554, "rtsp")], ..Default::default() };
+        let stream = Action::Copy(format!("rtsp://{IP}:554/"));
+        let mut d = Device::new(IP, e, Stage::Done);
+        assert!(d.report.kind == Kind::Camera && has(&d.report, &stream));
+        let reasons = d.report.reasons.clone();
+        d.choose(Some(Kind::Server));
+        assert_eq!((d.report.kind, d.report.guess), (Kind::Server, Kind::Camera));
+        assert!(!has(&d.report, &stream));
+        // The explanation stays about what was recognised.
+        assert_eq!(d.report.reasons, reasons);
+        d.choose(None);
+        assert!(d.report.kind == Kind::Camera && has(&d.report, &stream));
+    }
+
+    #[test]
+    fn a_reason_is_given_once() {
+        let e = Evidence { ports: vec![port(9100, "jetdirect"), port(515, "printer")], ..Default::default() };
+        assert_eq!(interpret(IP, &e, None).reasons, ["Listens for print jobs"]);
     }
 }

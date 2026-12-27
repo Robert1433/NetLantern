@@ -3,7 +3,7 @@
 //! Every audit is one encrypted file, because it can hold passwords and describes
 //! the inside of a network.
 
-use crate::model::{Device, Evidence, Mac, Stage};
+use crate::model::{Device, Evidence, Kind, Mac, Stage};
 use crate::win;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -33,6 +33,8 @@ impl Login {
 #[serde(default)]
 pub struct Annotation {
     pub name: String,
+    /// The user's own category, or none to use the recognised one.
+    pub kind: Option<Kind>,
     pub notes: String,
     pub logins: Vec<Login>,
     /// When the user last changed it, in seconds since 1970. Zero if never.
@@ -46,7 +48,10 @@ impl Annotation {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.name.trim().is_empty() && self.notes.trim().is_empty() && self.logins.iter().all(Login::is_empty)
+        self.name.trim().is_empty()
+            && self.kind.is_none()
+            && self.notes.trim().is_empty()
+            && self.logins.iter().all(Login::is_empty)
     }
 }
 
@@ -96,7 +101,17 @@ impl Audit {
     }
 
     pub fn devices(&self) -> Vec<Device> {
-        self.devices.iter().map(|d| Device::new(d.ip, d.evidence.clone(), Stage::Done)).collect()
+        let mut devices: Vec<_> =
+            self.devices.iter().map(|d| Device::new(d.ip, d.evidence.clone(), Stage::Done)).collect();
+        self.apply_kinds(&mut devices);
+        devices
+    }
+
+    /// Puts every device in the category its note asks for.
+    pub fn apply_kinds(&self, devices: &mut [Device]) {
+        for device in devices {
+            device.choose(self.annotations.get(&device.ip).and_then(|a| a.kind));
+        }
     }
 }
 
@@ -308,6 +323,7 @@ mod tests {
         };
         let note = Annotation {
             name: "Front desk".into(),
+            kind: None,
             notes: "Line 1\nLine 2".into(),
             logins: vec![login],
             edited: 0,
@@ -358,6 +374,29 @@ mod tests {
         assert_eq!((list.len(), unreadable), (1, 1));
         assert_eq!(list[0].title, "Customer / office: 1st floor?");
         assert_eq!(list[0].devices, crate::demo::devices().len());
+    }
+
+    #[test]
+    fn a_chosen_category_is_saved_and_carried_over() {
+        let store = Store::temporary();
+        let mut audit = Audit::new(String::new());
+        audit.set_devices(&[device(5, MAC)]);
+        let note = Annotation { kind: Some(Kind::Camera), edited: 10, ..Default::default() };
+        assert!(!note.is_empty());
+        audit.annotations.insert(device(5, MAC).ip, note);
+        store.save(&mut audit).unwrap();
+        let opened = store.load(&audit.id).unwrap().devices();
+        assert_eq!((opened[0].report.kind, opened[0].report.guess), (Kind::Camera, Kind::Unknown));
+        let memory = store.memory();
+        let (carried, _) = memory.find(&device(9, MAC), &[]).unwrap();
+        assert_eq!(carried.kind, Some(Kind::Camera));
+    }
+
+    #[test]
+    fn notes_from_before_categories_still_open() {
+        let old = r#"{"name":"Desk","notes":"","logins":[],"edited":5}"#;
+        let note: Annotation = serde_json::from_str(old).unwrap();
+        assert!(note.name == "Desk" && note.kind.is_none());
     }
 
     #[test]

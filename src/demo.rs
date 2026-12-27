@@ -184,6 +184,7 @@ pub fn audit() -> Audit {
             name: "Front desk PC".into(),
             notes: "Reception, ground floor. Remote Desktop should be limited to the office network.".into(),
             logins: vec![login],
+            edited: 0,
         },
     );
     audit

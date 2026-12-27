@@ -40,7 +40,11 @@ A home network usually takes less than a minute. Phones that are asleep may appe
 - **Audit name.** Select **Save this audit**, or just write a note, and the scan is saved. Change its name above the device list.
 - **Saved audits.** Open, rename or delete earlier audits. Changes are saved as you type.
 
-Each scan is a separate audit, so notes are not copied to the next scan of the same network. A saved audit shows the devices as they were at the time of the scan.
+Each scan is a separate audit. When a new scan finds a device that you already have notes for, NetLantern copies the latest notes and logins to it and shows which audit they come from. Earlier audits stay as they were. The new audit is saved once you change something or select **Save this audit**.
+
+Devices are recognised by their MAC address, not by their IP address, because many networks use the same IP addresses. Notes are therefore not copied to devices that change their MAC address, such as some phones, or to devices behind another router, whose MAC address is not visible.
+
+A saved audit shows the devices as they were at the time of the scan.
 
 Audits are encrypted with Windows data protection (DPAPI) in `%LOCALAPPDATA%\NetLantern\audits`. Only your Windows account on this PC can open them, which also means:
 

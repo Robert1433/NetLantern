@@ -2,7 +2,7 @@
 
 NetLantern shows every device on your network and tells you what you can do with it. It is a small Windows app written in Rust, with [Nmap](https://nmap.org/) built in, so there is nothing else to install.
 
-![A printer in NetLantern, with its actions and ink levels](docs/printer.png)
+![A printer in NetLantern, with room for notes and a list of actions](docs/printer.png)
 
 *The screenshots show made-up devices.*
 
@@ -32,6 +32,25 @@ It also points out things worth checking, such as Telnet, old file sharing versi
 
 A home network usually takes less than a minute. Phones that are asleep may appear only after another scan. **Scan deeper** checks the 1000 most common ports of one device and takes longer.
 
+## Keep an audit
+
+![Notes and a login for a device](docs/notes.png)
+
+- **Your notes.** Give any device your own name, a description and as many logins as you need.
+- **Audit name.** Select **Save this audit**, or just write a note, and the scan is saved. Change its name above the device list.
+- **Saved audits.** Open, rename or delete earlier audits. Changes are saved as you type.
+
+Each scan is a separate audit, so notes are not copied to the next scan of the same network. A saved audit shows the devices as they were at the time of the scan.
+
+Audits are encrypted with Windows data protection (DPAPI) in `%LOCALAPPDATA%\NetLantern\audits`. Only your Windows account on this PC can open them, which also means:
+
+- Copying the files to another PC does not work as a backup. They are also lost if you reinstall Windows, and can be lost if an administrator resets your password.
+- Any program running under your account could read them, and so can anyone who uses your unlocked PC. Keep important passwords in a password manager as well.
+
+A copied password stays out of the Windows clipboard history and of clipboard sync, but remains on the clipboard until you copy something else.
+
+## Permission
+
 Scan only networks that you own or have permission to scan.
 
 ### Requirements
@@ -42,7 +61,7 @@ Scan only networks that you own or have permission to scan.
 
 ## Privacy
 
-NetLantern has no telemetry, no account and no server. It talks only to devices on your own network. Results stay in memory and disappear when you close the app. The only files it writes are the unpacked copy of Nmap in `%LOCALAPPDATA%\NetLantern`.
+NetLantern has no telemetry, no account and no server. It talks only to devices on your own network. Results disappear when you close the app, unless you save the audit or write a note. The only files it writes are the unpacked copy of Nmap and your encrypted audits, both in `%LOCALAPPDATA%\NetLantern`.
 
 ## How it works
 
@@ -50,7 +69,7 @@ NetLantern has no telemetry, no account and no server. It talks only to devices 
 2. **Identifying them.** Nmap checks a list of telling ports on each device. NetLantern then asks the device to describe itself, for example over the Internet Printing Protocol or a TV's own information page.
 3. **Explaining them.** Rules in [`src/classify.rs`](src/classify.rs) turn those findings into a category, a list of actions and a list of warnings.
 
-NetLantern only reads what devices tell every visitor. It never tries to log in, not even anonymously, and it changes no settings. The bundled Nmap contains only the 21 identification scripts that NetLantern uses, and no password lists. A port scan is still visible to security software, and very old or sensitive equipment can react badly to one.
+NetLantern only reads what devices tell every visitor. It never tries to log in, not even anonymously, and it changes no settings. Logins that you write down are only stored, never used. The bundled Nmap contains only the 21 identification scripts that NetLantern uses, and no password lists. A port scan is still visible to security software, and very old or sensitive equipment can react badly to one.
 
 ## Build
 

@@ -1,6 +1,7 @@
 //! Made-up devices for screenshots and for trying the app without a scan.
 //! All addresses come from the ranges reserved for documentation.
 
+use crate::history::{Annotation, Audit, Login};
 use crate::model::*;
 use std::net::Ipv4Addr;
 
@@ -166,4 +167,24 @@ pub fn devices() -> Vec<Device> {
             Device::new(Ipv4Addr::new(192, 0, 2, host), evidence, Stage::Done)
         })
         .collect()
+}
+
+/// An audit with example notes for the office PC.
+pub fn audit() -> Audit {
+    let mut audit = Audit::new("Wi-Fi  ·  192.0.2.0/24".into());
+    audit.name = "Example office".into();
+    let login = Login {
+        purpose: "Remote Desktop".into(),
+        username: "example".into(),
+        password: "not-a-real-one".into(),
+    };
+    audit.annotations.insert(
+        Ipv4Addr::new(192, 0, 2, 14),
+        Annotation {
+            name: "Front desk PC".into(),
+            notes: "Reception, ground floor. Remote Desktop should be limited to the office network.".into(),
+            logins: vec![login],
+        },
+    );
+    audit
 }

@@ -1,5 +1,6 @@
 //! Data types shared by the scanner, the classifier and the UI.
 
+use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 
 pub type Mac = [u8; 6];
@@ -67,7 +68,8 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Port {
     pub number: u16,
     pub service: String,
@@ -96,7 +98,8 @@ impl Port {
 }
 
 /// Self-description a device gives over UPnP.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Upnp {
     pub server: String,
     pub device_type: String,
@@ -106,7 +109,8 @@ pub struct Upnp {
     pub model_number: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MdnsService {
     /// For example `_ipp._tcp`.
     pub service: String,
@@ -120,14 +124,16 @@ impl MdnsService {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Supply {
     pub name: String,
     /// `None` when the printer does not know the level.
     pub percent: Option<u8>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PrinterInfo {
     pub model: String,
     pub name: String,
@@ -140,7 +146,7 @@ pub struct PrinterInfo {
     pub supplies: Vec<Supply>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TvPlatform {
     Samsung,
     LgWebOs,
@@ -153,7 +159,8 @@ pub enum TvPlatform {
     Sony,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TvInfo {
     pub platform: Option<TvPlatform>,
     pub name: String,
@@ -162,7 +169,8 @@ pub struct TvInfo {
 }
 
 /// Everything learned about one address, before it is interpreted.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Evidence {
     pub mac: Option<Mac>,
     pub vendor: String,

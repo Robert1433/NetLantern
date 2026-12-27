@@ -1,5 +1,6 @@
 //! Everything about the selected device, starting with what can be done with it.
 
+use super::audits::display_name;
 use super::theme::{self, Palette, icon, palette};
 use super::{App, icon_text, notifier};
 use crate::model::{Action, Capability, Device, Readiness, Stage, Supply};
@@ -17,7 +18,7 @@ impl App {
         ScrollArea::vertical().auto_shrink(false).id_salt(("detail", self.selected)).show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(28, 22)).show(ui, |ui| {
                 ui.set_max_width(ui.available_width().min(780.0));
-                if let Some(problem) = &self.problem {
+                for problem in [&self.save_error, &self.problem].into_iter().flatten() {
                     note(ui, p, icon::WARNING, p.alert, problem);
                     ui.add_space(12.0);
                 }
@@ -28,6 +29,7 @@ impl App {
                 self.header(ui, p, device);
                 ui.add_space(16.0);
                 remote(ui, p, device);
+                self.notes(ui, p, device);
                 section(ui, p, "What you can do");
                 if device.report.capabilities.is_empty() {
                     let text = if device.stage == Stage::Done {
@@ -66,6 +68,7 @@ impl App {
 
     fn header(&mut self, ui: &mut Ui, p: Palette, device: &Device) {
         let r = &device.report;
+        let name = display_name(device, self.audit.annotations.get(&device.ip)).to_owned();
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
             ui.painter().circle_filled(rect.center(), 28.0, p.raised);
@@ -76,7 +79,7 @@ impl App {
             ui.allocate_ui_with_layout(vec2(text_width, 56.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(text_width);
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.add(Label::new(RichText::new(&r.name).font(theme::strong(24.0)).color(p.text)).truncate());
+                ui.add(Label::new(RichText::new(name).font(theme::strong(24.0)).color(p.text)).truncate());
                 let mut line = r.kind.label().to_owned();
                 if !r.model.is_empty() && r.model != r.name {
                     line += &format!("  ·  {}", r.model);
@@ -88,7 +91,8 @@ impl App {
                     ui.add(egui::Spinner::new().size(22.0).color(p.muted));
                     return;
                 }
-                let Some(nmap) = self.nmap.clone() else { return };
+                // A saved audit may belong to another network with the same addresses.
+                let Some(nmap) = self.nmap.clone().filter(|_| self.live) else { return };
                 let button = Button::new("Scan deeper").min_size(vec2(button_width, 36.0));
                 let response = ui
                     .add_enabled(self.deep.is_none() && self.scan.is_none(), button)

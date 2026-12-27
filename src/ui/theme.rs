@@ -79,6 +79,7 @@ pub mod icon {
     pub const SUN: &str = "\u{E706}";
     pub const MOON: &str = "\u{E708}";
     pub const REMOTE: &str = "\u{E8AF}";
+    pub const NOTE: &str = "\u{E70B}";
 }
 
 pub fn kind_icon(kind: Kind) -> &'static str {

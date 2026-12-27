@@ -50,7 +50,7 @@ NetLantern has no telemetry, no account and no server. It talks only to devices 
 2. **Identifying them.** Nmap checks a list of telling ports on each device. NetLantern then asks the device to describe itself, for example over the Internet Printing Protocol or a TV's own information page.
 3. **Explaining them.** Rules in [`src/classify.rs`](src/classify.rs) turn those findings into a category, a list of actions and a list of warnings.
 
-Every query is read-only. NetLantern never tries passwords, and the bundled Nmap contains only scripts from its `default` and `safe` categories.
+NetLantern only reads what devices tell every visitor. It never tries to log in, not even anonymously, and it changes no settings. The bundled Nmap contains only the 21 identification scripts that NetLantern uses, and no password lists. A port scan is still visible to security software, and very old or sensitive equipment can react badly to one.
 
 ## Build
 

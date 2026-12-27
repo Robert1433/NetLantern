@@ -1,0 +1,264 @@
+//! Data types shared by the scanner, the classifier and the UI.
+
+use std::net::Ipv4Addr;
+
+pub type Mac = [u8; 6];
+
+pub fn format_mac(mac: &Mac) -> String {
+    mac.map(|b| format!("{b:02X}")).join(":")
+}
+
+/// Phones and laptops often hide their real address behind a random one.
+/// Such addresses have the "locally administered" bit set.
+pub fn is_random_mac(mac: &Mac) -> bool {
+    mac[0] & 0x02 != 0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Kind {
+    Router,
+    Computer,
+    Server,
+    Printer,
+    Tv,
+    Streamer,
+    Speaker,
+    Phone,
+    Camera,
+    Console,
+    SmartHome,
+    Network,
+    Unknown,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 13] = [
+        Kind::Router,
+        Kind::Computer,
+        Kind::Server,
+        Kind::Printer,
+        Kind::Tv,
+        Kind::Streamer,
+        Kind::Speaker,
+        Kind::Phone,
+        Kind::Camera,
+        Kind::Console,
+        Kind::SmartHome,
+        Kind::Network,
+        Kind::Unknown,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Router => "Router",
+            Kind::Computer => "Computer",
+            Kind::Server => "Server or NAS",
+            Kind::Printer => "Printer",
+            Kind::Tv => "TV",
+            Kind::Streamer => "Streaming player",
+            Kind::Speaker => "Speaker",
+            Kind::Phone => "Phone or tablet",
+            Kind::Camera => "Camera",
+            Kind::Console => "Game console",
+            Kind::SmartHome => "Smart home device",
+            Kind::Network => "Network equipment",
+            Kind::Unknown => "Unknown device",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Port {
+    pub number: u16,
+    pub service: String,
+    pub product: String,
+    pub version: String,
+    pub os_type: String,
+    pub tls: bool,
+    /// The service answered as expected; otherwise the name is a guess from the port number.
+    pub confirmed: bool,
+    pub scripts: Vec<(String, String)>,
+}
+
+impl Port {
+    pub fn script(&self, id: &str) -> Option<&str> {
+        self.scripts.iter().find(|(k, _)| k == id).map(|(_, v)| v.as_str())
+    }
+
+    pub fn describe(&self) -> String {
+        [self.product.as_str(), self.version.as_str()]
+            .iter()
+            .filter(|s| !s.is_empty())
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// Self-description a device gives over UPnP.
+#[derive(Clone, Debug, Default)]
+pub struct Upnp {
+    pub server: String,
+    pub device_type: String,
+    pub friendly_name: String,
+    pub manufacturer: String,
+    pub model_name: String,
+    pub model_number: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MdnsService {
+    /// For example `_ipp._tcp`.
+    pub service: String,
+    pub instance: String,
+    pub txt: Vec<(String, String)>,
+}
+
+impl MdnsService {
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.txt.iter().find(|(k, v)| k.eq_ignore_ascii_case(key) && !v.is_empty()).map(|(_, v)| v.as_str())
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Supply {
+    pub name: String,
+    /// `None` when the printer does not know the level.
+    pub percent: Option<u8>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PrinterInfo {
+    pub model: String,
+    pub name: String,
+    pub location: String,
+    pub state: String,
+    pub reasons: Vec<String>,
+    pub color: Option<bool>,
+    pub duplex: Option<bool>,
+    pub paper: Vec<String>,
+    pub supplies: Vec<Supply>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TvPlatform {
+    Samsung,
+    LgWebOs,
+    Roku,
+    AndroidTv,
+    Chromecast,
+    AppleTv,
+    FireTv,
+    Philips,
+    Sony,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TvInfo {
+    pub platform: Option<TvPlatform>,
+    pub name: String,
+    pub model: String,
+    pub os: String,
+}
+
+/// Everything learned about one address, before it is interpreted.
+#[derive(Clone, Debug, Default)]
+pub struct Evidence {
+    pub mac: Option<Mac>,
+    pub vendor: String,
+    pub dns_name: String,
+    pub netbios_name: String,
+    pub netbios_group: String,
+    pub mdns_host: String,
+    pub is_self: bool,
+    pub is_gateway: bool,
+    pub ports: Vec<Port>,
+    pub host_scripts: Vec<(String, String)>,
+    pub os_guess: String,
+    pub upnp: Vec<Upnp>,
+    pub mdns: Vec<MdnsService>,
+    pub printer: Option<PrinterInfo>,
+    pub tv: Option<TvInfo>,
+}
+
+impl Evidence {
+    pub fn port(&self, number: u16) -> Option<&Port> {
+        self.ports.iter().find(|p| p.number == number)
+    }
+
+    pub fn has_port(&self, number: u16) -> bool {
+        self.port(number).is_some()
+    }
+
+    pub fn mdns_service(&self, service: &str) -> Option<&MdnsService> {
+        self.mdns.iter().find(|s| s.service.eq_ignore_ascii_case(service))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Readiness {
+    /// Works right now.
+    Ready,
+    /// Possible, but needs a password, a pairing step or a setting.
+    NeedsSetup,
+    /// Not possible with what the device offers at the moment.
+    No,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Action {
+    OpenUrl(String),
+    RemoteDesktop(Ipv4Addr),
+    Ssh(Ipv4Addr),
+    OpenShare(Ipv4Addr),
+    PrinterSettings,
+    CastSettings,
+    WakeOnLan(Mac),
+    Copy(String),
+}
+
+/// One thing the user can do with a device.
+#[derive(Clone, Debug)]
+pub struct Capability {
+    pub title: String,
+    pub detail: String,
+    pub readiness: Readiness,
+    /// Button label and what it does.
+    pub action: Option<(String, Action)>,
+}
+
+/// Interpretation of the evidence, ready to show.
+#[derive(Clone, Debug)]
+pub struct Report {
+    pub kind: Kind,
+    /// Why the device was put in this category.
+    pub reasons: Vec<String>,
+    pub name: String,
+    pub model: String,
+    pub remote: (Readiness, String),
+    pub capabilities: Vec<Capability>,
+    pub facts: Vec<(String, String)>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Waiting,
+    Scanning,
+    Done,
+}
+
+#[derive(Clone, Debug)]
+pub struct Device {
+    pub ip: Ipv4Addr,
+    pub stage: Stage,
+    pub evidence: Evidence,
+    pub report: Report,
+}
+
+impl Device {
+    pub fn new(ip: Ipv4Addr, evidence: Evidence, stage: Stage) -> Self {
+        let report = crate::classify::interpret(ip, &evidence);
+        Self { ip, stage, evidence, report }
+    }
+}

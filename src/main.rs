@@ -1,18 +1,54 @@
-// The interface that uses the remaining parts follows in its own change.
-#![allow(dead_code)]
+// Release builds are a normal window app, without a console behind it.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod actions;
 mod classify;
+mod demo;
 mod model;
 mod net;
 mod nmap;
 mod probe;
 mod scan;
+mod ui;
 
-fn main() {
-    cli();
+use eframe::egui;
+
+fn main() -> eframe::Result {
+    let mut options = ui::Options::default();
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--cli" => {
+                cli();
+                return Ok(());
+            }
+            "--demo" => options.demo = true,
+            "--light" => options.light = true,
+            "--select" => options.select = args.next().and_then(|n| n.parse().ok()),
+            "--screenshot" => options.screenshot = args.next().map(Into::into),
+            _ => eprintln!("Unknown option {arg}"),
+        }
+    }
+    let viewport = egui::ViewportBuilder::default()
+        .with_title("NetLantern")
+        .with_inner_size([1120.0, 760.0])
+        .with_min_inner_size([820.0, 520.0])
+        .with_icon(icon());
+    let native = eframe::NativeOptions { viewport, ..Default::default() };
+    eframe::run_native("NetLantern", native, Box::new(|cc| Ok(Box::new(ui::App::new(cc, options)))))
 }
 
-/// Scans the first network and prints the result as text.
+fn icon() -> egui::IconData {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(include_bytes!("../assets/icon.png")))
+        .read_info()
+        .expect("the bundled icon is a valid PNG");
+    let mut rgba = vec![0; reader.output_buffer_size().unwrap_or_default()];
+    let info = reader.next_frame(&mut rgba).expect("the bundled icon is a valid PNG");
+    egui::IconData { rgba, width: info.width, height: info.height }
+}
+
+/// Scans the first network and prints the result as text (debug builds only
+/// have a console to print to).
 fn cli() {
     let Some(network) = net::networks().into_iter().next() else {
         println!("No network connection found.");

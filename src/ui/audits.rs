@@ -53,7 +53,7 @@ impl App {
         if self.changed.take().is_none() {
             return;
         }
-        if self.audit.is_saved() || self.audit.annotations.values().any(|a| !a.is_empty()) {
+        if self.audit.is_saved() || self.audit.annotations.values().any(Annotation::is_worth_saving) {
             self.write_audit();
         }
     }
@@ -74,7 +74,7 @@ impl App {
         let mut copy = self.audit.clone();
         copy.annotations.retain(|_, a| {
             a.logins.retain(|l| !l.is_empty());
-            !a.is_empty()
+            a.is_worth_saving()
         });
         match self.store.save(&mut copy) {
             Ok(()) => {
@@ -86,6 +86,21 @@ impl App {
             Err(e) => {
                 self.save_error = Some(format!("Your notes could not be saved: {e}"));
                 false
+            }
+        }
+    }
+
+    /// Copies notes from earlier audits to the devices of a running scan. They are
+    /// saved with this audit once the user saves it or changes a note.
+    pub(super) fn bring_notes(&mut self) {
+        for device in &self.devices {
+            // An entry can be empty: then the user has just removed the note.
+            if self.audit.annotations.contains_key(&device.ip) {
+                continue;
+            }
+            if let Some((note, audit)) = self.memory.find(device, &self.devices) {
+                self.audit.annotations.insert(device.ip, note.clone());
+                self.origins.insert(device.ip, audit.to_owned());
             }
         }
     }
@@ -139,6 +154,11 @@ impl App {
         ui.add_space(4.0);
         Frame::new().fill(p.panel).corner_radius(10).inner_margin(Margin::symmetric(16, 14)).show(ui, |ui| {
             ui.set_width(ui.available_width());
+            if let Some(audit) = self.origins.get(&ip) {
+                let text = format!("Copied from “{audit}”. Changes are saved in this audit only.");
+                ui.add(Label::new(RichText::new(text).small().color(p.muted)).wrap());
+                ui.add_space(4.0);
+            }
             let name = TextEdit::singleline(&mut note.name).hint_text(&*device.report.name);
             field(ui, p, "Name", name);
             let notes = TextEdit::multiline(&mut note.notes)
@@ -165,6 +185,10 @@ impl App {
             });
         });
         if note != before {
+            // A new, still empty login is not a change worth remembering.
+            if !(note.is_empty() && before.is_empty()) {
+                note.edited = win::now();
+            }
             self.audit.annotations.insert(ip, note);
             self.touch();
         }
@@ -254,6 +278,7 @@ impl App {
                 self.devices = audit.devices();
                 self.selected = self.devices.first().map(|d| d.ip);
                 self.audit = audit;
+                self.origins.clear();
                 self.live = false;
                 self.scanned = true;
                 self.problem = None;
@@ -291,6 +316,7 @@ impl App {
                     let scanned = self.audit.scanned;
                     self.audit = Audit::new(network);
                     self.audit.scanned = scanned;
+                    self.origins.clear();
                     self.changed = None;
                     self.save_error = None;
                 }

@@ -6,7 +6,7 @@ mod list;
 pub mod theme;
 
 use crate::actions;
-use crate::history::{Audit, Store, Summary};
+use crate::history::{Audit, Memory, Store, Summary};
 use crate::model::{Action, Device, Stage};
 use crate::net::{self, Network};
 use crate::nmap::Nmap;
@@ -15,6 +15,7 @@ use eframe::egui::{
     self, Align, Align2, Button, CentralPanel, Color32, Frame, Label, Layout, Margin, Panel, RichText, Sense,
     Stroke, Ui, vec2,
 };
+use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -42,6 +43,10 @@ pub struct App {
     /// The audit on screen. It has no file until it is saved.
     audit: Audit,
     history: Vec<Summary>,
+    /// Notes from saved audits, held only while a scan is running.
+    memory: Memory,
+    /// The audits that notes in the current scan were copied from.
+    origins: BTreeMap<Ipv4Addr, String>,
     unreadable: usize,
     /// When something that is not saved yet was last changed.
     changed: Option<Instant>,
@@ -79,6 +84,8 @@ impl App {
             store: if options.demo { Store::temporary() } else { Store::open() },
             audit: Audit::default(),
             history: Vec::new(),
+            memory: Memory::default(),
+            origins: BTreeMap::new(),
             unreadable: 0,
             changed: None,
             save_error: None,
@@ -123,6 +130,8 @@ impl App {
             return;
         }
         self.audit = Audit::new(network_label(&network));
+        self.memory = self.store.memory();
+        self.origins.clear();
         self.editing = audits::Editing::default();
         self.view = View::Devices;
         self.live = true;
@@ -138,6 +147,7 @@ impl App {
     fn stop_scan(&mut self) {
         // Dropping the scan ends its Nmap processes.
         self.scan = None;
+        self.memory = Memory::default();
         self.discovering = false;
         for device in &mut self.devices {
             device.stage = Stage::Done;
@@ -162,18 +172,21 @@ impl App {
                     self.selected =
                         devices.iter().find(|d| d.evidence.is_gateway).or(devices.first()).map(|d| d.ip);
                     self.devices = devices;
+                    self.bring_notes();
                 }
                 Event::Updated(device) => {
                     match self.devices.iter_mut().find(|d| d.ip == device.ip) {
                         Some(known) => *known = device,
                         None => self.devices.push(device),
                     }
+                    self.bring_notes();
                     if self.audit.is_saved() {
                         self.touch();
                     }
                 }
                 Event::Finished if main => {
                     self.scan = None;
+                    self.memory = Memory::default();
                     self.discovering = false;
                 }
                 Event::Finished => self.deep = None,

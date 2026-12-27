@@ -1,10 +1,12 @@
 //! The window: a list of devices on the left, the selected one on the right.
 
+mod audits;
 mod detail;
 mod list;
 pub mod theme;
 
 use crate::actions;
+use crate::history::{Audit, Store, Summary};
 use crate::model::{Action, Device, Stage};
 use crate::net::{self, Network};
 use crate::nmap::Nmap;
@@ -23,10 +25,31 @@ pub struct Options {
     pub demo: bool,
     pub light: bool,
     pub select: Option<usize>,
+    /// Start on the page with saved audits.
+    pub history: bool,
     pub screenshot: Option<std::path::PathBuf>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    Devices,
+    History,
+}
+
 pub struct App {
+    view: View,
+    store: Store,
+    /// The audit on screen. It has no file until it is saved.
+    audit: Audit,
+    history: Vec<Summary>,
+    unreadable: usize,
+    /// When something that is not saved yet was last changed.
+    changed: Option<Instant>,
+    save_error: Option<String>,
+    editing: audits::Editing,
+    remove_confirmed: bool,
+    /// The devices come from a scan in this session, not from a saved audit.
+    live: bool,
     networks: Vec<Network>,
     network: usize,
     nmap: Option<Nmap>,
@@ -52,6 +75,16 @@ impl App {
             cc.egui_ctx.set_theme(egui::Theme::Dark);
         }
         let mut app = Self {
+            view: View::Devices,
+            store: if options.demo { Store::temporary() } else { Store::open() },
+            audit: Audit::default(),
+            history: Vec::new(),
+            unreadable: 0,
+            changed: None,
+            save_error: None,
+            editing: audits::Editing::default(),
+            remove_confirmed: false,
+            live: false,
             networks: if options.demo { vec![demo_network()] } else { net::networks() },
             network: 0,
             nmap: None,
@@ -71,14 +104,28 @@ impl App {
             && let Some(index) = options.select
         {
             app.devices = crate::demo::devices();
+            app.audit = crate::demo::audit();
+            app.touch();
+            app.save_now();
             app.scanned = true;
             app.selected = app.devices.get(index).map(|d| d.ip);
+        }
+        app.refresh_history();
+        if options.history {
+            app.view = View::History;
         }
         app
     }
 
     fn start_scan(&mut self, ctx: &egui::Context) {
         let Some(network) = self.networks.get(self.network).cloned() else { return };
+        if !self.all_saved() {
+            return;
+        }
+        self.audit = Audit::new(network_label(&network));
+        self.editing = audits::Editing::default();
+        self.view = View::Devices;
+        self.live = true;
         self.devices.clear();
         self.selected = None;
         self.deep = None;
@@ -116,10 +163,15 @@ impl App {
                         devices.iter().find(|d| d.evidence.is_gateway).or(devices.first()).map(|d| d.ip);
                     self.devices = devices;
                 }
-                Event::Updated(device) => match self.devices.iter_mut().find(|d| d.ip == device.ip) {
-                    Some(known) => *known = device,
-                    None => self.devices.push(device),
-                },
+                Event::Updated(device) => {
+                    match self.devices.iter_mut().find(|d| d.ip == device.ip) {
+                        Some(known) => *known = device,
+                        None => self.devices.push(device),
+                    }
+                    if self.audit.is_saved() {
+                        self.touch();
+                    }
+                }
                 Event::Finished if main => {
                     self.scan = None;
                     self.discovering = false;
@@ -160,6 +212,13 @@ impl App {
                     if response.clicked() {
                         ui.ctx().set_theme(if dark { egui::Theme::Light } else { egui::Theme::Dark });
                     }
+                    let in_history = self.view == View::History;
+                    let audits = Button::new("Saved audits").min_size(vec2(110.0, 36.0)).selected(in_history);
+                    if ui.add(audits).clicked() {
+                        self.save_now();
+                        self.refresh_history();
+                        self.view = if in_history { View::Devices } else { View::History };
+                    }
                     if self.scan.is_some() {
                         if ui.add(Button::new("Stop").min_size(vec2(110.0, 36.0))).clicked() {
                             self.stop_scan();
@@ -175,7 +234,7 @@ impl App {
     }
 
     fn network_picker(&mut self, ui: &mut Ui) {
-        let label = |n: &Network| format!("{}  ·  {}", n.adapter, n.cidr());
+        let label = network_label;
         let Some(current) = self.networks.get(self.network) else {
             ui.label(RichText::new("No network connection").color(palette(ui).muted));
             return;
@@ -308,15 +367,22 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.receive();
+        self.save_when_due(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.save_now();
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let p = palette(ui);
         ui.painter().rect_filled(ui.max_rect(), 0.0, p.back);
         self.top_bar(ui);
-        if self.devices.is_empty() {
+        if self.view == View::History {
+            CentralPanel::default().frame(Frame::new().fill(p.back)).show(ui, |ui| self.history_page(ui));
+        } else if self.devices.is_empty() {
             CentralPanel::default()
                 .frame(Frame::new().fill(p.back).inner_margin(24))
                 .show(ui, |ui| self.welcome(ui));
@@ -331,6 +397,10 @@ impl eframe::App for App {
         self.toast(ui);
         self.take_screenshot(ui);
     }
+}
+
+fn network_label(network: &Network) -> String {
+    format!("{}  ·  {}", network.adapter, network.cidr())
 }
 
 fn notifier(ctx: &egui::Context) -> Arc<dyn Fn() + Send + Sync> {

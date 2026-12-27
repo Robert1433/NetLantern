@@ -1,16 +1,19 @@
 //! The list of devices, grouped by category.
 
+use super::audits::display_name;
 use super::theme::{self, icon, palette};
 use super::{App, icon_text};
+use crate::history::Annotation;
 use crate::model::{Device, Kind, Stage};
 use eframe::egui::{self, Label, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
 
 impl App {
     pub(super) fn device_list(&mut self, ui: &mut Ui) {
         let p = palette(ui);
+        self.audit_name(ui);
         ui.add(
             TextEdit::singleline(&mut self.search)
-                .hint_text("Search name, model or address")
+                .hint_text("Search name, model, address or notes")
                 .margin(vec2(10.0, 8.0))
                 .desired_width(f32::INFINITY),
         );
@@ -30,9 +33,13 @@ impl App {
         let mut clicked = None;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let mut shown = 0;
+            let note = |d: &Device| self.audit.annotations.get(&d.ip).filter(|n| !n.is_empty());
             for kind in Kind::ALL {
-                let mut group: Vec<&Device> =
-                    self.devices.iter().filter(|d| d.report.kind == kind && matches(d, &search)).collect();
+                let mut group: Vec<&Device> = self
+                    .devices
+                    .iter()
+                    .filter(|d| d.report.kind == kind && matches(d, note(d), &search))
+                    .collect();
                 if group.is_empty() {
                     continue;
                 }
@@ -41,7 +48,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.label(RichText::new(kind.label()).font(theme::strong(12.5)).color(p.muted));
                 for device in group {
-                    if row(ui, device, self.selected == Some(device.ip)).clicked() {
+                    if row(ui, device, note(device), self.selected == Some(device.ip)).clicked() {
                         clicked = Some(device.ip);
                     }
                 }
@@ -52,30 +59,35 @@ impl App {
             }
         });
         if clicked.is_some() {
+            self.editing = Default::default();
             self.selected = clicked;
         }
     }
 }
 
-fn matches(device: &Device, search: &str) -> bool {
+/// Passwords are never searched, so typing one does not reveal where it is used.
+fn matches(device: &Device, note: Option<&Annotation>, search: &str) -> bool {
     let r = &device.report;
+    let noted = note.is_some_and(|n| {
+        [&n.name, &n.notes]
+            .into_iter()
+            .chain(n.logins.iter().flat_map(|l| [&l.purpose, &l.username]))
+            .any(|text| text.to_lowercase().contains(search))
+    });
     search.is_empty()
+        || noted
         || [&r.name, &r.model, &device.evidence.vendor, &device.ip.to_string()]
             .into_iter()
             .any(|text| text.to_lowercase().contains(search))
 }
 
-fn row(ui: &mut Ui, device: &Device, selected: bool) -> egui::Response {
+fn row(ui: &mut Ui, device: &Device, note: Option<&Annotation>, selected: bool) -> egui::Response {
+    let name = display_name(device, note);
     let p = palette(ui);
     let r = &device.report;
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
     response.widget_info(|| {
-        egui::WidgetInfo::selected(
-            egui::Role::Button,
-            true,
-            selected,
-            format!("{}, {}", r.name, r.kind.label()),
-        )
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, format!("{name}, {}", r.kind.label()))
     });
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if !ui.is_rect_visible(rect) {
@@ -102,6 +114,11 @@ fn row(ui: &mut Ui, device: &Device, selected: bool) -> egui::Response {
         right -= 24.0;
     }
 
+    if note.is_some() {
+        icon_text(ui, egui::pos2(right - 8.0, rect.center().y), icon::NOTE, 13.0, p.muted);
+        right -= 24.0;
+    }
+
     let left = rect.left() + 56.0;
     let line = |ui: &mut Ui, y: f32, text: RichText| {
         let area = egui::Rect::from_min_max(egui::pos2(left, y - 10.0), egui::pos2(right, y + 10.0));
@@ -110,7 +127,7 @@ fn row(ui: &mut Ui, device: &Device, selected: bool) -> egui::Response {
         );
         child.add(Label::new(text).truncate().selectable(false).show_tooltip_when_elided(false));
     };
-    line(ui, rect.center().y - 10.0, RichText::new(&r.name).font(theme::strong(14.5)).color(p.text));
+    line(ui, rect.center().y - 10.0, RichText::new(name).font(theme::strong(14.5)).color(p.text));
     let subtitle = if r.model.is_empty() || r.model == r.name {
         device.ip.to_string()
     } else {

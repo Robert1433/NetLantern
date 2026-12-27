@@ -1,3 +1,76 @@
 # NetLantern
 
-A small Windows app that shows the devices on your network and what you can do with them. Work in progress.
+NetLantern shows every device on your network and tells you what you can do with it. It is a small Windows app written in Rust, with [Nmap](https://nmap.org/) built in, so there is nothing else to install.
+
+![A printer in NetLantern, with its actions and ink levels](docs/printer.png)
+
+*The screenshots show made-up devices.*
+
+## What it tells you
+
+For each device, NetLantern answers "Can I control it remotely?" and lists what is possible, with a button where Windows can do it straight away.
+
+| Device | What you see |
+| --- | --- |
+| Printer | Model, status, ink or toner levels, loaded paper, how to add it to Windows, its web page |
+| TV or streaming player | Whether you can control it, which phone app to use, casting, AirPlay, switching it on |
+| Computer | Whether Remote Desktop, VNC, SSH or shared folders are available |
+| Router | Its settings page |
+| Camera | Its web page and the address of its video stream |
+| Server or NAS | Web page, SSH and shared folders |
+| Smart home device | Its web page, and whether it supports HomeKit or Matter |
+
+It also points out things worth checking, such as Telnet, old file sharing versions, or VNC without a password.
+
+![A TV in NetLantern, in the light theme](docs/tv.png)
+
+## Get started
+
+1. Build `NetLantern.exe` as described below.
+2. Open it and select **Scan network**.
+3. Choose a device from the list.
+
+A home network usually takes less than a minute. Phones that are asleep may appear only after another scan. **Scan deeper** checks the 1000 most common ports of one device and takes longer.
+
+Scan only networks that you own or have permission to scan.
+
+### Requirements
+
+- Windows 10 or 11, 64-bit.
+- The Microsoft Visual C++ Redistributable (x86), which the bundled Nmap needs. Most PCs already have it. If yours does not, NetLantern tells you.
+- [Npcap](https://npcap.com/) is optional. Its licence does not allow it to be included here. With it, a deeper scan can also guess the operating system.
+
+## Privacy
+
+NetLantern has no telemetry, no account and no server. It talks only to devices on your own network. Results stay in memory and disappear when you close the app. The only files it writes are the unpacked copy of Nmap in `%LOCALAPPDATA%\NetLantern`.
+
+## How it works
+
+1. **Finding devices.** Nmap host discovery, ARP, UPnP and mDNS run side by side, because each one finds devices that the others miss.
+2. **Identifying them.** Nmap checks a list of telling ports on each device. NetLantern then asks the device to describe itself, for example over the Internet Printing Protocol or a TV's own information page.
+3. **Explaining them.** Rules in [`src/classify.rs`](src/classify.rs) turn those findings into a category, a list of actions and a list of warnings.
+
+Every query is read-only. NetLantern never tries passwords, and the bundled Nmap contains only scripts from its `default` and `safe` categories.
+
+## Build
+
+You need [Rust](https://rustup.rs/) and the Visual Studio Build Tools with the Windows SDK.
+
+```powershell
+rustup target add x86_64-pc-windows-msvc
+./scripts/build-release.ps1
+```
+
+The result is `dist/NetLantern.exe`. The script also removes local folder names from the exe.
+
+To try the interface without scanning, run:
+
+```powershell
+./dist/NetLantern.exe --demo --select 3
+```
+
+## Licence
+
+NetLantern is distributed under the [Nmap Public Source License](LICENSE), because it includes and runs Nmap. See [`third_party/nmap`](third_party/nmap/README.md) for what is bundled and where its source code is.
+
+NetLantern is an independent project. It is not affiliated with or endorsed by the Nmap Project.

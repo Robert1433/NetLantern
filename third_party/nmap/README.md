@@ -14,7 +14,8 @@ The programs and libraries are the unmodified official files. These parts were l
 - Npcap, because its licence does not allow redistribution
 - Zenmap, Ncat, Nping and Ndiff, because NetLantern does not use them
 - the Microsoft Visual C++ runtime installer
-- scripts in the categories `brute`, `dos`, `exploit`, `external`, `fuzzer`, `intrusive`, `malware`, `vuln` and `broadcast`, and any script that is neither `default` nor `safe`
+- all scripts except the 21 that NetLantern uses to identify devices; none of those tries to log in
+- the script data files, such as word lists, except the character table that Nmap's URL library needs
 
 `scripts/script.db` was shortened to match the remaining scripts.
 

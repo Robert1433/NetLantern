@@ -5,8 +5,8 @@
 .DESCRIPTION
   Downloads the pinned release from nmap.org, checks its SHA-256, unpacks it with
   7-Zip and keeps only what NetLantern needs. Npcap is never included, because its
-  licence does not allow redistribution. NSE scripts that attack, brute-force or
-  send data to third parties are left out.
+  licence does not allow redistribution. Only a fixed list of NSE scripts is kept,
+  none of which tries to log in.
 
 .EXAMPLE
   ./scripts/bundle-nmap.ps1 -SevenZip "C:\Program Files\7-Zip\7z.exe"
@@ -45,18 +45,26 @@ try {
     Copy-Item (Join-Path $full 'licenses') $slim -Recurse
     Copy-Item (Join-Path $full 'nselib') $slim -Recurse
 
-    # Keep only default/safe scripts, and never the categories below.
-    $banned = 'brute', 'dos', 'exploit', 'external', 'fuzzer', 'intrusive', 'malware', 'vuln', 'broadcast'
+    # Word lists and attack data have no place here. Only the table that the URL
+    # library needs is kept.
+    Get-ChildItem (Join-Path $slim 'nselib\data') | Where-Object Name -ne 'idnaMappings.lua' |
+        Remove-Item -Recurse -Force
+
+    # A fixed list instead of Nmap's categories: even "safe" contains scripts that
+    # try anonymous logins or common SNMP passwords. These only read what a service
+    # tells every visitor. src/nmap.rs has the same list, and a test compares both.
+    $allowed = 'http-title', 'ssl-cert', 'smb-protocols', 'rdp-ntlm-info', 'vnc-info',
+             'nbstat', 'ssh-hostkey', 'sshv1', 'ssl-date', 'sslv2',
+             'tls-alpn', 'http-generator', 'mysql-info', 'rtsp-methods', 'hnap-info',
+             'afp-serverinfo', 'imap-capabilities', 'pop3-capabilities', 'smtp-commands', 'smb2-security-mode',
+             'smb2-time'
     New-Item -ItemType Directory (Join-Path $slim 'scripts') | Out-Null
     $db = foreach ($line in [IO.File]::ReadAllLines((Join-Path $full 'scripts\script.db'))) {
-        if ($line -notmatch 'filename = "([^"]+)", categories = \{(.*?)\}') { continue }
-        $name = $Matches[1]
-        $cats = [regex]::Matches($Matches[2], '"([^"]+)"') | ForEach-Object { $_.Groups[1].Value }
-        if ($cats | Where-Object { $banned -contains $_ }) { continue }
-        if (-not ($cats | Where-Object { $_ -in 'default', 'safe' })) { continue }
-        Copy-Item (Join-Path $full "scripts\$name") (Join-Path $slim 'scripts')
+        if ($line -notmatch 'filename = "([^"]+)\.nse"' -or $allowed -notcontains $Matches[1]) { continue }
+        Copy-Item (Join-Path $full "scripts\$($Matches[1]).nse") (Join-Path $slim 'scripts')
         $line
     }
+    if (@($db).Count -ne $allowed.Count) { throw 'Some scripts are missing from this Nmap release.' }
     [IO.File]::WriteAllText((Join-Path $slim 'scripts\script.db'), (($db -join "`n") + "`n"))
 
     New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null

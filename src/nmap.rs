@@ -1,7 +1,7 @@
 //! The bundled Nmap: unpacking it, running it and reading its XML output.
 
 use crate::model::{Evidence, Mac, Port};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::net::Ipv4Addr;
 use std::os::windows::io::AsRawHandle;
@@ -27,7 +27,12 @@ const PORTS: &str = "21-23,53,80-82,88,111,135,139,443,445,515,548,554,631,873,1
 8443,8554,8728,8883,8888,9000,9080,9090,9100,9197,9295,9999,10000,22000,32400,34567,37777,47984,\
 47989,49152,55000,62078";
 
-const SCRIPTS: &str = "http-title,ssl-cert,smb-protocols,smb-os-discovery,rdp-ntlm-info,vnc-info";
+/// Scripts read what a service tells every visitor. None of them tries to log in,
+/// not even anonymously; keep it that way when adding one.
+const SCRIPTS: &str = "http-title,ssl-cert,smb-protocols,rdp-ntlm-info,vnc-info";
+const DEEP_SCRIPTS: &str = "http-title,ssl-cert,smb-protocols,rdp-ntlm-info,vnc-info,nbstat,ssh-hostkey,sshv1,\
+ssl-date,sslv2,tls-alpn,http-generator,mysql-info,rtsp-methods,hnap-info,afp-serverinfo,\
+imap-capabilities,pop3-capabilities,smtp-commands,smb2-security-mode,smb2-time";
 
 #[derive(Clone)]
 pub struct Nmap {
@@ -105,7 +110,7 @@ impl Nmap {
         self.single(ip, &args, cancel, Duration::from_secs(120))
     }
 
-    /// A slower look at the 1000 most common ports with Nmap's safe scripts.
+    /// A slower look at the 1000 most common ports with more identification scripts.
     pub fn deep_scan(&self, ip: Ipv4Addr, cancel: &AtomicBool) -> Result<Evidence, String> {
         let ip_text = ip.to_string();
         let mut args = vec![
@@ -121,7 +126,7 @@ impl Nmap {
             "--script-timeout",
             "30s",
             "--script",
-            "default",
+            DEEP_SCRIPTS,
             "--top-ports",
             "1000",
         ];
@@ -217,13 +222,16 @@ fn kill_with_app(process: HANDLE) {
     }
 }
 
-/// Writes every bundled file that is missing or differs from the bundle.
+/// Makes the folder match the bundle: writes files that are missing or differ, and
+/// removes scripts and script data that an earlier version of the app left there.
 fn unpack(dir: &Path) -> std::io::Result<()> {
+    let mut expected = HashSet::new();
     let mut archive = zip::ZipArchive::new(Cursor::new(BUNDLE)).map_err(std::io::Error::other)?;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i).map_err(std::io::Error::other)?;
         let Some(name) = entry.enclosed_name() else { continue };
         let path = dir.join(name);
+        expected.insert(path.clone());
         if entry.is_dir() {
             std::fs::create_dir_all(&path)?;
             continue;
@@ -237,6 +245,22 @@ fn unpack(dir: &Path) -> std::io::Result<()> {
             std::fs::create_dir_all(parent)?;
         }
         std::fs::write(&path, wanted)?;
+    }
+    for folder in ["scripts", "nselib"] {
+        prune(&dir.join(folder), &expected)?;
+    }
+    Ok(())
+}
+
+fn prune(folder: &Path, expected: &HashSet<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        // The type of the entry itself, so links are never followed.
+        if entry.file_type()?.is_dir() {
+            prune(&entry.path(), expected)?;
+        } else if !expected.contains(&entry.path()) {
+            std::fs::remove_file(entry.path())?;
+        }
     }
     Ok(())
 }
@@ -387,8 +411,34 @@ mod tests {
         assert!(names.iter().any(|n| n == "nmap.exe"));
         assert!(names.iter().any(|n| n == "license"));
         assert!(!names.iter().any(|n| n.contains("npcap") && !n.contains("license")));
-        for script in SCRIPTS.split(',') {
-            assert!(names.contains(&format!("scripts/{script}.nse")), "{script} is not bundled");
+    }
+
+    #[test]
+    fn unpacking_removes_scripts_from_earlier_versions() {
+        let dir = std::env::temp_dir().join(format!("netlantern-test-{}", std::process::id()));
+        unpack(&dir).unwrap();
+        let old = [dir.join("scripts/ftp-anon.nse"), dir.join("nselib/data/passwords.lst")];
+        for file in &old {
+            std::fs::write(file, "old").unwrap();
         }
+        unpack(&dir).unwrap();
+        let removed = old.iter().all(|f| !f.exists());
+        let kept = dir.join("scripts/http-title.nse").exists() && dir.join("nselib/http.lua").exists();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(removed && kept);
+    }
+
+    #[test]
+    fn bundle_has_exactly_the_scripts_that_are_used() {
+        let archive = zip::ZipArchive::new(Cursor::new(BUNDLE)).unwrap();
+        let mut bundled: Vec<&str> =
+            archive.file_names().filter_map(|n| n.strip_prefix("scripts/")?.strip_suffix(".nse")).collect();
+        let mut used: Vec<&str> = DEEP_SCRIPTS.split(',').collect();
+        bundled.sort_unstable();
+        used.sort_unstable();
+        assert_eq!(bundled, used);
+        assert!(SCRIPTS.split(',').all(|s| used.contains(&s)));
+        // No word lists for guessing names or passwords either.
+        assert!(!archive.file_names().any(|n| n.ends_with(".lst")));
     }
 }

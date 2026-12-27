@@ -181,25 +181,30 @@ impl App {
         field(ui, p, "Password", TextEdit::singleline(&mut login.password).password(!shown));
         ui.horizontal(|ui| {
             ui.add_space(LABEL_WIDTH + 8.0);
-            if ui.button(if shown { "Hide password" } else { "Show password" }).clicked() {
-                self.editing.revealed = (!shown).then_some(key);
-            }
-            if ui.add_enabled(!login.password.is_empty(), Button::new("Copy password")).clicked() {
-                match win::copy_secret(&login.password) {
-                    Ok(()) => self.say("Password copied. It stays out of the clipboard history."),
-                    Err(e) => self.say(format!("That did not work: {e}")),
-                }
-            }
-            if self.editing.removing == Some(key) {
-                if ui.button(RichText::new("Remove login").color(p.alert)).clicked() {
-                    self.remove_confirmed = true;
-                }
-                if ui.button("Keep").clicked() {
-                    self.editing.removing = None;
-                }
-            } else if ui.button("Remove").clicked() {
-                self.editing.removing = Some(key);
-            }
+            // The buttons continue on a second line in a narrow window.
+            ui.vertical(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(if shown { "Hide password" } else { "Show password" }).clicked() {
+                        self.editing.revealed = (!shown).then_some(key);
+                    }
+                    if ui.add_enabled(!login.password.is_empty(), Button::new("Copy password")).clicked() {
+                        match win::copy_secret(&login.password) {
+                            Ok(()) => self.say("Password copied. It stays out of the clipboard history."),
+                            Err(e) => self.say(format!("That did not work: {e}")),
+                        }
+                    }
+                    if self.editing.removing == Some(key) {
+                        if ui.button(RichText::new("Remove login").color(p.alert)).clicked() {
+                            self.remove_confirmed = true;
+                        }
+                        if ui.button("Keep").clicked() {
+                            self.editing.removing = None;
+                        }
+                    } else if ui.button("Remove").clicked() {
+                        self.editing.removing = Some(key);
+                    }
+                });
+            });
         });
     }
 

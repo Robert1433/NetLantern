@@ -95,6 +95,9 @@ fn pair(before: &[Device], after: &[Device]) -> Vec<(usize, usize)> {
 }
 
 fn changes(old: &Device, new: &Device) -> Vec<Change> {
+    // A deeper scan looks at more. Only what both scans checked can be compared.
+    let both_deep = old.evidence.deep && new.evidence.deep;
+    let (old, new) = (&usual_part(old, both_deep), &usual_part(new, both_deep));
     let mut list = Vec::new();
     let mut add = |text: String, alert| list.push(Change { text, alert });
     let (a, b) = (&old.evidence, &new.evidence);
@@ -114,9 +117,7 @@ fn changes(old: &Device, new: &Device) -> Vec<Change> {
     if old.report.kind != new.report.kind {
         add(format!("Category: {} (was {})", new.report.kind.label(), old.report.kind.label()), false);
     }
-    // A deeper scan looks at more ports. Only those that both scans asked can be compared.
-    let comparable = |n: u16| (a.deep && b.deep) || nmap::is_usual_port(n);
-    for port in b.ports.iter().filter(|p| comparable(p.number)) {
+    for port in &b.ports {
         let label = |p: &crate::model::Port| {
             let name = if p.describe().is_empty() { p.service.clone() } else { p.describe() };
             if name.is_empty() { String::new() } else { format!(" ({name})") }
@@ -132,10 +133,24 @@ fn changes(old: &Device, new: &Device) -> Vec<Change> {
             Some(_) => {}
         }
     }
-    for port in a.ports.iter().filter(|p| comparable(p.number) && !b.has_port(p.number)) {
+    for port in a.ports.iter().filter(|p| !b.has_port(p.number)) {
         add(format!("Port {} closed", port.number), false);
     }
     list
+}
+
+/// The device as a normal scan sees it.
+fn usual_part(device: &Device, everything: bool) -> Device {
+    let mut e = device.evidence.clone();
+    if !everything {
+        e.ports.retain(|p| nmap::is_usual_port(p.number));
+        e.ports.iter_mut().for_each(|p| p.scripts.retain(|(id, _)| nmap::is_usual_script(id)));
+        e.host_scripts.retain(|(id, _)| nmap::is_usual_script(id));
+        e.os_guess.clear();
+    }
+    let mut part = Device::new(device.ip, e, device.stage);
+    part.choose(device.chosen);
+    part
 }
 
 /// Warnings about security. Ink levels change all the time and say nothing here.

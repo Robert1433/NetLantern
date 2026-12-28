@@ -34,9 +34,15 @@ pub fn is_usual_port(number: u16) -> bool {
     })
 }
 
+/// Does every scan run this script, and not only a deeper one?
+pub fn is_usual_script(id: &str) -> bool {
+    SCRIPTS.split(',').any(|s| s == id)
+}
+
 /// Scripts read what a service tells every visitor. None of them tries to log in,
 /// not even anonymously; keep it that way when adding one.
-const SCRIPTS: &str = "http-title,ssl-cert,smb-protocols,rdp-ntlm-info,vnc-info";
+const SCRIPTS: &str = "http-title,ssl-cert,sslv2,sshv1,smb-protocols,smb2-security-mode,rdp-ntlm-info,\
+vnc-info";
 const DEEP_SCRIPTS: &str = "http-title,ssl-cert,smb-protocols,rdp-ntlm-info,vnc-info,nbstat,ssh-hostkey,sshv1,\
 ssl-date,sslv2,tls-alpn,http-generator,mysql-info,rtsp-methods,hnap-info,afp-serverinfo,\
 imap-capabilities,pop3-capabilities,smtp-commands,smb2-security-mode,smb2-time";

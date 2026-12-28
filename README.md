@@ -20,7 +20,7 @@ For each device, NetLantern answers "Can I control it remotely?" and lists what 
 | Server or NAS | Web page, SSH and shared folders |
 | Smart home device | Its web page, and whether it supports HomeKit or Matter |
 
-It also points out things worth checking, such as Telnet, old file sharing versions, or VNC without a password.
+It also points out things worth checking, such as Telnet, VNC without a password, expired or weak certificates, old encryption (SSLv2, SSHv1), old or unsigned file sharing, and databases that are open to the network.
 
 ![A TV in NetLantern, in the light theme](docs/tv.png)
 

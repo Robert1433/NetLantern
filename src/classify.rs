@@ -2,6 +2,7 @@
 //! what can be done with it, and what deserves attention.
 
 use crate::model::*;
+use crate::os;
 use std::net::Ipv4Addr;
 
 /// Advice differs between the systems this app runs on.
@@ -963,6 +964,8 @@ fn warnings(e: &Evidence) -> Vec<String> {
     if e.has_port(21) {
         w.push("FTP is on. It sends passwords unencrypted.".to_owned());
     }
+    w.extend(encryption_warnings(e, os::now()));
+    w.extend(open_service_warnings(e));
     if !e.is_self && e.has_port(7547) && e.is_gateway {
         w.push("The router's remote management port (TR-069) is open. Providers use it; it should not be reachable from the internet.".to_owned());
     }
@@ -974,9 +977,180 @@ fn warnings(e: &Evidence) -> Vec<String> {
     w
 }
 
+/// How long before its end a certificate is worth a warning.
+const CERTIFICATE_NOTICE: u64 = 30 * 24 * 3600;
+
+fn encryption_warnings(e: &Evidence, now: u64) -> Vec<String> {
+    let mut w = Vec::new();
+    // Many devices use one certificate on several ports.
+    let mut expired: Vec<(&str, Vec<u16>)> = Vec::new();
+    let mut weak: Vec<(String, Vec<u16>)> = Vec::new();
+    for p in &e.ports {
+        let Some(text) = p.script("ssl-cert") else { continue };
+        if let Some(end) = field(text, "Not valid after")
+            && seconds(end).is_some_and(|s| s < now + CERTIFICATE_NOTICE)
+        {
+            group(&mut expired, end, p.number);
+        }
+        let bits = field(text, "Public Key bits").and_then(|b| b.parse::<u32>().ok());
+        let rsa = field(text, "Public Key type").is_some_and(|t| t == "rsa");
+        let signature = field(text, "Signature Algorithm").unwrap_or_default().to_lowercase();
+        if let Some(bits) = bits.filter(|b| rsa && *b < 2048) {
+            group(&mut weak, format!("a short {bits}-bit key"), p.number);
+        }
+        if let Some(old) = ["md5", "sha1"].into_iter().find(|s| signature.contains(s)) {
+            group(&mut weak, format!("an outdated {} signature", old.to_uppercase()), p.number);
+        }
+    }
+    for (end, ports) in expired {
+        let day = end.split('T').next().unwrap_or(end);
+        let verb = if seconds(end).is_some_and(|s| s < now) { "expired" } else { "expires" };
+        w.push(format!("The security certificate on {} {verb} on {day}.", port_list(&ports)));
+    }
+    for (problem, ports) in weak {
+        w.push(format!("The security certificate on {} has {problem}.", port_list(&ports)));
+    }
+    let with = |id: &str, text: &str| -> Vec<u16> {
+        e.ports.iter().filter(|p| p.script(id).is_some_and(|o| o.contains(text))).map(|p| p.number).collect()
+    };
+    let sslv2 = with("sslv2", "SSLv2 supported");
+    if !sslv2.is_empty() {
+        w.push(format!("SSLv2 is accepted on {}. This old encryption can be broken.", port_list(&sslv2)));
+    }
+    let sshv1 = with("sshv1", "supports SSHv1");
+    if !sshv1.is_empty() {
+        w.push(format!("SSH version 1 is accepted on {}. Allow only version 2.", port_list(&sshv1)));
+    }
+    if e.host_scripts.iter().any(|(id, out)| id == "smb2-security-mode" && out.contains("not required")) {
+        w.push(
+            "File sharing does not insist on signed messages (SMB signing). Companies should require it, because it stops attackers from posing as a user."
+                .to_owned(),
+        );
+    }
+    w
+}
+
+/// Services that rarely should be open to a whole network.
+fn open_service_warnings(e: &Evidence) -> Vec<String> {
+    let mut w = Vec::new();
+    for p in e.ports.iter().filter(|p| p.confirmed) {
+        let database = match (p.service.as_str(), p.number) {
+            ("mysql", _) => "MySQL or MariaDB",
+            ("postgresql", _) => "PostgreSQL",
+            ("ms-sql-s", _) => "Microsoft SQL Server",
+            ("mongodb", _) => "MongoDB",
+            ("redis", _) => "Redis",
+            ("docker", 2375) => {
+                w.push("Docker can be controlled over the network without encryption (port 2375). Anyone who reaches it may take over this computer.".to_owned());
+                continue;
+            }
+            _ => continue,
+        };
+        w.push(format!(
+            "A database ({database}) accepts connections from the network on port {}. Limit it to the computers that need it.",
+            p.number
+        ));
+    }
+    w
+}
+
+/// Finds `name: value` in the output of a script.
+fn field<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    text.lines().find_map(|l| l.trim().strip_prefix(name)?.strip_prefix(':')).map(str::trim)
+}
+
+fn group<K: PartialEq>(list: &mut Vec<(K, Vec<u16>)>, key: K, port: u16) {
+    match list.iter_mut().find(|(k, _)| *k == key) {
+        Some((_, ports)) => ports.push(port),
+        None => list.push((key, vec![port])),
+    }
+}
+
+fn port_list(ports: &[u16]) -> String {
+    let numbers: Vec<String> = ports.iter().map(u16::to_string).collect();
+    format!("{} {}", if ports.len() == 1 { "port" } else { "ports" }, numbers.join(", "))
+}
+
+/// Seconds since 1970 for a UTC time such as `2030-01-31T14:05:00`.
+fn seconds(time: &str) -> Option<u64> {
+    let (date, clock) = time.split_once('T')?;
+    let numbers = |text: &str, by: char| -> Option<[i64; 3]> {
+        text.split(by).map(|n| n.parse().ok()).collect::<Option<Vec<i64>>>()?.try_into().ok()
+    };
+    let ([year, month, day], [h, m, s]) = (numbers(date, '-')?, numbers(clock, ':')?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Counting years from March puts the leap day at the end.
+    let (year, month) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = year * 365 + year.div_euclid(4) - year.div_euclid(100)
+        + year.div_euclid(400)
+        + (month * 153 + 2) / 5
+        + day
+        - 1
+        - 719_468;
+    // Some devices have certificates from before 1970. Those have expired too.
+    Some(u64::try_from(days * 86_400 + h * 3600 + m * 60 + s).unwrap_or(0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_dates() {
+        assert_eq!(seconds("1970-01-02T00:00:01"), Some(86_401));
+        assert_eq!(seconds("2030-03-17T17:46:40"), Some(1_900_000_000));
+        assert_eq!(seconds("2024-02-29T00:00:00"), Some(1_709_164_800));
+        assert_eq!(seconds("1950-01-01T00:00:00"), Some(0));
+        assert_eq!(seconds("soon"), None);
+        assert_eq!(seconds("2024-13-01T00:00:00"), None);
+    }
+
+    #[test]
+    fn old_encryption_is_reported() {
+        let certificate = |number, end: &str, bits, signature: &str| {
+            let text = format!(
+                "Subject: commonName=x\nNot valid before: 2020-01-01T00:00:00\nNot valid after:  {end}\nPublic Key type: rsa\nPublic Key bits: {bits}\nSignature Algorithm: {signature}"
+            );
+            Port { scripts: vec![("ssl-cert".into(), text)], ..port(number, "https") }
+        };
+        let (good, soon, past) = ("2031-01-01T00:00:00", "2030-04-01T00:00:00", "2025-02-08T23:59:59");
+        let mut e = Evidence {
+            ports: vec![
+                certificate(443, past, 1024, "sha1WithRSAEncryption"),
+                certificate(8443, past, 2048, "sha256WithRSAEncryption"),
+                certificate(9443, soon, 4096, "sha256WithRSAEncryption"),
+                certificate(9444, good, 2048, "sha256WithRSAEncryption"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            encryption_warnings(&e, 1_900_000_000),
+            [
+                "The security certificate on ports 443, 8443 expired on 2025-02-08.",
+                "The security certificate on port 9443 expires on 2030-04-01.",
+                "The security certificate on port 443 has a short 1024-bit key.",
+                "The security certificate on port 443 has an outdated SHA1 signature.",
+            ]
+        );
+        e.ports = vec![port(443, "https"), port(22, "ssh")];
+        e.ports[0].scripts.push(("sslv2".into(), "\n  SSLv2 supported\n  ciphers: none".into()));
+        e.ports[1].scripts.push(("sshv1".into(), "Server supports SSHv1".into()));
+        let signing = |text: &str| vec![("smb2-security-mode".into(), format!("\n  3.1.1: \n    {text}"))];
+        e.host_scripts = signing("Message signing enabled but not required");
+        assert_eq!(encryption_warnings(&e, 0).len(), 3);
+        e.host_scripts = signing("Message signing enabled and required");
+        assert_eq!(encryption_warnings(&e, 0).len(), 2);
+    }
+
+    #[test]
+    fn open_databases_are_reported_when_they_answer() {
+        let mut e = Evidence { ports: vec![port(3306, "mysql"), port(80, "http")], ..Default::default() };
+        assert_eq!(open_service_warnings(&e).len(), 1);
+        e.ports[0].confirmed = false;
+        assert!(open_service_warnings(&e).is_empty());
+    }
 
     const IP: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 20);
 

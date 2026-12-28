@@ -29,13 +29,21 @@ pub enum Kind {
     Camera,
     Console,
     SmartHome,
+    IpPhone,
+    Ups,
+    Switch,
+    AccessPoint,
+    Firewall,
     Network,
     Unknown,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 13] = [
+    pub const ALL: [Kind; 18] = [
         Kind::Router,
+        Kind::Firewall,
+        Kind::Switch,
+        Kind::AccessPoint,
         Kind::Computer,
         Kind::Server,
         Kind::Printer,
@@ -46,6 +54,8 @@ impl Kind {
         Kind::Camera,
         Kind::Console,
         Kind::SmartHome,
+        Kind::IpPhone,
+        Kind::Ups,
         Kind::Network,
         Kind::Unknown,
     ];
@@ -63,6 +73,11 @@ impl Kind {
             Kind::Camera => "Camera",
             Kind::Console => "Game console",
             Kind::SmartHome => "Smart home device",
+            Kind::IpPhone => "IP phone",
+            Kind::Ups => "UPS",
+            Kind::Switch => "Switch",
+            Kind::AccessPoint => "Access point",
+            Kind::Firewall => "Firewall",
             Kind::Network => "Network equipment",
             Kind::Unknown => "Unknown device",
         }

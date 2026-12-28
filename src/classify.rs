@@ -35,10 +35,13 @@ impl Votes {
         self.0.push((kind, points, reason.into()));
     }
 
+    fn total(&self, kind: Kind) -> i32 {
+        self.0.iter().filter(|v| v.0 == kind).map(|v| v.1).sum()
+    }
+
     fn winner(self) -> (Kind, Vec<String>) {
-        let total = |kind: Kind| self.0.iter().filter(|v| v.0 == kind).map(|v| v.1).sum::<i32>();
-        let best = Kind::ALL.into_iter().rev().max_by_key(|k| total(*k)).unwrap_or(Kind::Unknown);
-        if total(best) < 20 {
+        let best = Kind::ALL.into_iter().rev().max_by_key(|k| self.total(*k)).unwrap_or(Kind::Unknown);
+        if self.total(best) < 20 {
             return (Kind::Unknown, Vec::new());
         }
         let mut votes: Vec<_> = self.0.into_iter().filter(|v| v.0 == best).collect();
@@ -78,6 +81,20 @@ fn classify(e: &Evidence) -> (Kind, Vec<String>) {
     if e.mac.is_some_and(|m| is_random_mac(&m)) && !e.is_self {
         v.add(Kind::Phone, 25, "Uses a private (random) network address, as phones do");
     }
+    // The exact kind of network equipment, when it is clear, gets the general clues too.
+    // A firewall can also be the gateway of a network.
+    let exact = [Kind::Firewall, Kind::Switch, Kind::AccessPoint]
+        .into_iter()
+        .rev()
+        .max_by_key(|k| v.total(*k))
+        .filter(|k| v.total(*k) >= 35);
+    if let Some(exact) = exact {
+        for vote in &mut v.0 {
+            if vote.0 == Kind::Network || (vote.0 == Kind::Router && exact == Kind::Firewall) {
+                vote.0 = exact;
+            }
+        }
+    }
     v.winner()
 }
 
@@ -110,8 +127,10 @@ fn by_mdns(e: &Evidence, v: &mut Votes) {
 fn by_upnp(e: &Evidence, v: &mut Votes) {
     for u in &e.upnp {
         let t = u.device_type.as_str();
-        if t.contains("InternetGatewayDevice") || t.contains("WLANAccessPoint") {
-            v.add(Kind::Network, 60, "Describes itself as a router or access point");
+        if t.contains("WLANAccessPoint") {
+            v.add(Kind::AccessPoint, 60, "Describes itself as an access point");
+        } else if t.contains("InternetGatewayDevice") {
+            v.add(Kind::Network, 60, "Describes itself as a router");
         } else if t.contains("MediaRenderer") {
             v.add(Kind::Speaker, 10, "Can play media sent over the network");
         } else if t.contains("Printer") {
@@ -147,6 +166,10 @@ fn by_ports(e: &Evidence, v: &mut Votes) {
             8291 | 8728 => (Kind::Network, 70, "Runs MikroTik RouterOS"),
             2049 | 873 => (Kind::Server, 30, "Shares files with Linux and Unix"),
             1883 | 8883 => (Kind::SmartHome, 15, "Speaks MQTT"),
+            // Servers for other phones listen here too, so this alone does not outweigh SSH.
+            5060 => (Kind::IpPhone, 20, "Takes calls over the network (SIP)"),
+            // Often it is a server that watches over a UPS.
+            3493 => (Kind::Ups, 20, "Shares the state of a UPS"),
             22 => (Kind::Server, 20, "Accepts SSH logins"),
             _ => continue,
         };
@@ -157,7 +180,8 @@ fn by_ports(e: &Evidence, v: &mut Votes) {
     }
 }
 
-/// Words in names, makers and models. Each category counts once.
+/// Words in names, makers and models. Each category counts once per rule. A word
+/// that starts with `=` has to stand alone: "ups" is also a part of "groups".
 fn by_words(e: &Evidence, v: &mut Votes) {
     let names = [e.dns_name.as_str(), &e.netbios_name, &e.mdns_host]
         .into_iter()
@@ -179,6 +203,11 @@ fn by_words(e: &Evidence, v: &mut Votes) {
         .join(" ")
         .to_lowercase();
     let vendor = e.vendor.to_lowercase();
+    let alone: Vec<&str> = names.split(|c: char| !c.is_alphanumeric()).collect();
+    let found = |word: &str| match word.strip_prefix('=') {
+        Some(word) => alone.contains(&word),
+        None => names.contains(word),
+    };
     // (words in names, points), (words in the maker of the network chip, points)
     type Rule = (Kind, &'static [&'static str], i32, &'static [&'static str], i32);
     const RULES: &[Rule] = &[
@@ -324,17 +353,7 @@ fn by_words(e: &Evidence, v: &mut Votes) {
         ),
         (
             Kind::Network,
-            &[
-                "openwrt",
-                "unifi",
-                "access point",
-                "mikrotik",
-                "routeros",
-                "archer",
-                "edgerouter",
-                "repeater",
-                "wi-fi extender",
-            ],
+            &["openwrt", "unifi", "mikrotik", "routeros", "archer", "edgerouter"],
             50,
             &[
                 "ubiquiti",
@@ -345,11 +364,127 @@ fn by_words(e: &Evidence, v: &mut Votes) {
                 "netgear",
                 "aruba",
                 "zyxel",
-                "ruckus",
                 "mikrotik",
+                "juniper",
+                "extreme networks",
             ],
             30,
         ),
+        (
+            Kind::Firewall,
+            &[
+                "firewall",
+                "fortigate",
+                "sonicwall",
+                "watchguard",
+                "firebox",
+                "pfsense",
+                "opnsense",
+                "ipfire",
+                "sophos",
+                "palo alto networks",
+                "pan-os",
+                "check point",
+                "firepower",
+                "zywall",
+            ],
+            60,
+            &[
+                "fortinet",
+                "sonicwall",
+                "watchguard",
+                "palo alto networks",
+                "sophos",
+                "check point",
+                "netgate",
+            ],
+            50,
+        ),
+        (
+            Kind::Switch,
+            &[
+                "managed switch",
+                "smart switch",
+                "gigabit switch",
+                "poe switch",
+                "ethernet switch",
+                "fortiswitch",
+                "procurve",
+                "catalyst",
+                "powerconnect",
+                "jetstream",
+                "prosafe",
+                "=usw",
+                "=gs108e",
+                "=gs308e",
+                "=gs724t",
+                "=sg300",
+                "=sg350",
+            ],
+            60,
+            &[],
+            0,
+        ),
+        // A light switch or a Nintendo Switch has more clues of its own.
+        (Kind::Switch, &["=switch"], 35, &[], 0),
+        (
+            Kind::AccessPoint,
+            &[
+                "access point",
+                "accesspoint",
+                "fortiap",
+                "aironet",
+                "wi-fi extender",
+                "wifi extender",
+                "range extender",
+                "repeater",
+                "=uap",
+                "=eap225",
+                "=eap245",
+                "=eap610",
+                "=eap650",
+            ],
+            60,
+            &["ruckus"],
+            40,
+        ),
+        (Kind::AccessPoint, &["=ap", "=ap1", "=ap2", "=ap3"], 35, &[], 0),
+        (
+            Kind::IpPhone,
+            &[
+                "ip phone",
+                "ip-phone",
+                "voip phone",
+                "deskphone",
+                "yealink",
+                "polycom",
+                "grandstream",
+                "fanvil",
+                "=snom",
+                "=mitel",
+                "=gigaset",
+            ],
+            60,
+            &["yealink", "polycom", "grandstream", "fanvil", "snom", "mitel", "aastra", "avaya", "gigaset"],
+            55,
+        ),
+        (
+            Kind::Ups,
+            &[
+                "=ups",
+                "smart-ups",
+                "back-ups",
+                "uninterruptible",
+                "powerware",
+                "network management card",
+                "powerchute",
+            ],
+            60,
+            &["american power conversion", "cyberpower", "cyber power", "riello", "liebert", "socomec"],
+            55,
+        ),
+        // They also make other electrical equipment.
+        (Kind::Ups, &[], 0, &["eaton", "vertiv", "schneider electric"], 25),
         (
             Kind::Computer,
             &["desktop-", "laptop", "macbook", "imac", "macmini", "thinkpad", "-pc"],
@@ -359,7 +494,7 @@ fn by_words(e: &Evidence, v: &mut Votes) {
         ),
     ];
     for (kind, words, points, makers, maker_points) in RULES {
-        if words.iter().any(|w| names.contains(w)) {
+        if words.iter().any(|w| found(w)) {
             v.add(*kind, *points, format!("Its name or model suggests {}", with_article(*kind)));
         }
         if makers.iter().any(|m| vendor.contains(m)) {
@@ -370,12 +505,17 @@ fn by_words(e: &Evidence, v: &mut Votes) {
 
 fn with_article(kind: Kind) -> String {
     let label = lower_label(kind);
-    if kind == Kind::Network { label } else { format!("a {label}") }
+    match kind {
+        Kind::Network => label,
+        Kind::AccessPoint | Kind::IpPhone => format!("an {label}"),
+        _ => format!("a {label}"),
+    }
 }
 
 fn lower_label(kind: Kind) -> String {
     match kind {
-        Kind::Tv => "TV".into(),
+        Kind::Tv | Kind::Ups => kind.label().into(),
+        Kind::IpPhone => "IP phone".into(),
         _ => kind.label().to_lowercase().replace("nas", "NAS"),
     }
 }
@@ -747,6 +887,11 @@ fn capabilities(ip: Ipv4Addr, e: &Evidence, kind: Kind, platform: Option<TvPlatf
             Kind::Router | Kind::Network => {
                 "Change network settings, Wi-Fi name and password. Asks for its admin password."
             }
+            Kind::AccessPoint => "Change the Wi-Fi name, password and channel. Asks for its admin password.",
+            Kind::Switch => "See and change its ports and VLANs. Asks for its admin password.",
+            Kind::Firewall => "See and change its rules. Asks for its admin password.",
+            Kind::Ups => "See battery, load and power cuts. Asks for its password.",
+            Kind::IpPhone => "Change the phone's account and buttons. Asks for its admin password.",
             Kind::Printer => "See ink, paper and printer settings.",
             Kind::Camera => "Watch live and change settings. Asks for the camera's password.",
             _ => "Open it in your browser.",
@@ -1264,6 +1409,42 @@ mod tests {
         assert_eq!(d.report.reasons, reasons);
         d.choose(None);
         assert!(d.report.kind == Kind::Camera && has(&d.report, &stream));
+    }
+
+    #[test]
+    fn business_equipment_has_its_own_categories() {
+        let kind = |name: &str, vendor: &str, gateway: bool| {
+            let e = Evidence {
+                dns_name: name.into(),
+                vendor: vendor.into(),
+                is_gateway: gateway,
+                ports: vec![port(22, "ssh"), port(443, "https")],
+                ..Default::default()
+            };
+            classify(&e).0
+        };
+        for (name, vendor, expected) in [
+            ("apc-ups-1.lan", "", Kind::Ups),
+            ("nmc3", "American Power Conversion", Kind::Ups),
+            ("groups.lan", "", Kind::Server),
+            ("upstairs", "", Kind::Server),
+            ("core-switch", "Cisco Systems", Kind::Switch),
+            ("USW-24-PoE unifi", "Ubiquiti", Kind::Switch),
+            ("nintendo-switch", "Nintendo", Kind::Console),
+            ("light-switch shelly", "Espressif", Kind::SmartHome),
+            ("UAP-AC-Pro unifi", "Ubiquiti", Kind::AccessPoint),
+            ("ap-hall", "Aruba", Kind::AccessPoint),
+            ("something", "Cisco Systems", Kind::Network),
+            ("fw", "Fortinet", Kind::Firewall),
+            ("T46S yealink", "", Kind::IpPhone),
+        ] {
+            assert_eq!(kind(name, vendor, false), expected, "{name}");
+        }
+        assert_eq!(kind("pfsense", "", true), Kind::Firewall);
+        assert_eq!(kind("core-switch", "Cisco Systems", true), Kind::Router);
+        assert_eq!(with_article(Kind::Ups), "a UPS");
+        assert_eq!(with_article(Kind::IpPhone), "an IP phone");
+        assert_eq!(with_article(Kind::Server), "a server or NAS");
     }
 
     #[test]

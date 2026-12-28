@@ -15,7 +15,8 @@ For each device, NetLantern answers "Can I control it remotely?" and lists what 
 | Printer | Model, status, ink or toner levels, loaded paper, how to add it to your computer, its web page |
 | TV or streaming player | Whether you can control it, which phone app to use, casting, AirPlay, switching it on |
 | Computer | Whether Remote Desktop, VNC, SSH or shared folders are available |
-| Router | Its settings page |
+| Router, firewall, switch or access point | Its settings page |
+| UPS or IP phone | Its settings page |
 | Camera | Its web page and the address of its video stream |
 | Server or NAS | Web page, SSH and shared folders |
 | Smart home device | Its web page, and whether it supports HomeKit or Matter |

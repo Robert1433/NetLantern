@@ -75,7 +75,7 @@ impl Palette {
 pub mod icon {
     pub const CHECK: &str = "\u{E73E}";
     pub const SETTINGS: &str = "\u{E713}";
-    pub const BLOCKED: &str = "\u{E733}";
+    pub const BLOCKED: &str = "\u{ECE4}";
     pub const WARNING: &str = "\u{E7BA}";
     pub const SUN: &str = "\u{E706}";
     pub const MOON: &str = "\u{E708}";
@@ -96,6 +96,11 @@ pub fn kind_icon(kind: Kind) -> &'static str {
         Kind::Camera => "\u{E714}",
         Kind::Console => "\u{E7FC}",
         Kind::SmartHome => "\u{E80F}",
+        Kind::IpPhone => "\u{E717}",
+        Kind::Ups => "\u{E945}",
+        Kind::Switch => "\u{E8AB}",
+        Kind::AccessPoint => "\u{EC05}",
+        Kind::Firewall => "\u{EA18}",
         Kind::Network => "\u{E968}",
         Kind::Unknown => "\u{E9CE}",
     }

@@ -36,6 +36,24 @@ pub fn devices() -> Vec<Device> {
             },
         ),
         (
+            3,
+            "Cisco Systems",
+            Evidence {
+                dns_name: "switch-1.example".into(),
+                ports: vec![port(22, "ssh", "Cisco SSH"), titled(80, "Switch")],
+                ..Default::default()
+            },
+        ),
+        (
+            4,
+            "American Power Conversion",
+            Evidence {
+                dns_name: "server-room-ups.example".into(),
+                ports: vec![titled(80, "APC | Log On")],
+                ..Default::default()
+            },
+        ),
+        (
             10,
             "",
             Evidence {

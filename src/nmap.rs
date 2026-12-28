@@ -18,14 +18,23 @@ static BUNDLE: &[u8] = include_bytes!("../third_party/nmap/nmap-linux-slim.zip")
 pub const VERSION: &str = "7.993";
 
 /// Ports that say something about what a home or office device is.
-const PORTS: &str = "21-23,53,80-82,88,111,135,139,443,445,515,548,554,631,873,1400,1883,\
-1925,1926,2049,2323,3000,3001,3306,3389,3689,5000,5001,5060,5357,5432,5555,5900,5901,5985,6053,\
-6466,6467,6668,7000,7100,7547,8000-8002,8006,8008,8009,8060,8080,8081,8086,8096,8123,8200,8291,\
-8443,8554,8728,8883,8888,9000,9080,9090,9100,9197,9295,9999,10000,22000,32400,34567,37777,47984,\
-47989,49152,55000,62078";
+const PORTS: &str = "21-23,53,80-82,88,111,135,139,443,445,515,548,554,631,873,1400,1433,1883,\
+1925,1926,2049,2323,2375,3000,3001,3306,3389,3493,3689,5000,5001,5060,5357,5432,5555,5900,5901,\
+5985,6053,6379,6466,6467,6668,7000,7100,7547,8000-8002,8006,8008,8009,8060,8080,8081,8086,8096,\
+8123,8200,8291,8443,8554,8728,8883,8888,9000,9080,9090,9100,9197,9295,9999,10000,22000,27017,\
+32400,34567,37777,47984,47989,49152,55000,62078";
 
-/// Is this one of the ports that every scan checks?
-pub fn is_usual_port(number: u16) -> bool {
+/// Goes up when a scan starts to check more, so that audits from before are not
+/// compared on things they never looked at. Version 0.2.0 saved nothing, which reads as 0.
+pub const COVERAGE: u8 = 1;
+const PORTS_SINCE_1: [u16; 5] = [1433, 2375, 3493, 6379, 27017];
+const SCRIPTS_SINCE_1: [&str; 3] = ["sslv2", "sshv1", "smb2-security-mode"];
+
+/// Is this one of the ports that every scan with this coverage checks?
+pub fn is_usual_port(number: u16, coverage: u8) -> bool {
+    if coverage < 1 && PORTS_SINCE_1.contains(&number) {
+        return false;
+    }
     PORTS.split(',').any(|part| match part.split_once('-') {
         Some((from, to)) => {
             from.parse().is_ok_and(|from| number >= from) && to.parse().is_ok_and(|to| number <= to)
@@ -34,9 +43,9 @@ pub fn is_usual_port(number: u16) -> bool {
     })
 }
 
-/// Does every scan run this script, and not only a deeper one?
-pub fn is_usual_script(id: &str) -> bool {
-    SCRIPTS.split(',').any(|s| s == id)
+/// Does every scan with this coverage run this script, and not only a deeper one?
+pub fn is_usual_script(id: &str, coverage: u8) -> bool {
+    !(coverage < 1 && SCRIPTS_SINCE_1.contains(&id)) && SCRIPTS.split(',').any(|s| s == id)
 }
 
 /// Scripts read what a service tells every visitor. None of them tries to log in,
@@ -371,8 +380,12 @@ mod tests {
 
     #[test]
     fn knows_the_usual_ports() {
-        assert!([21, 22, 23, 80, 8001, 62078].into_iter().all(is_usual_port));
-        assert!(![20, 24, 1234, 8003].into_iter().any(is_usual_port));
+        assert!([21, 22, 23, 80, 8001, 62078].into_iter().all(|p| is_usual_port(p, 0)));
+        assert!(![20, 24, 1234, 8003].into_iter().any(|p| is_usual_port(p, COVERAGE)));
+        assert!(is_usual_port(1433, 1) && !is_usual_port(1433, 0));
+        assert!(
+            is_usual_script("sslv2", 1) && !is_usual_script("sslv2", 0) && is_usual_script("ssl-cert", 0)
+        );
     }
 
     #[test]

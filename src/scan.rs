@@ -2,7 +2,7 @@
 
 use crate::model::{Device, Evidence, Stage};
 use crate::net::Network;
-use crate::nmap::Nmap;
+use crate::nmap::{self, Nmap};
 use crate::os;
 use crate::probe::{http, ipp, mdns, netbios, ssdp, tv};
 use std::collections::BTreeMap;
@@ -235,6 +235,7 @@ fn confirm_web_pages(ip: Ipv4Addr, evidence: &mut Evidence) {
 /// Adds new scan results without losing what earlier steps found.
 fn merge_scan(evidence: &mut Evidence, scan: Evidence) {
     evidence.unfinished = scan.unfinished;
+    evidence.coverage = nmap::COVERAGE;
     for port in scan.ports {
         match evidence.ports.iter_mut().find(|p| p.number == port.number) {
             Some(known) => {

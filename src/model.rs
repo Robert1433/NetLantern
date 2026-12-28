@@ -185,6 +185,8 @@ pub struct Evidence {
     pub unfinished: bool,
     /// More than the usual ports were checked.
     pub deep: bool,
+    /// Which list of ports and scripts was used, see `nmap::COVERAGE`.
+    pub coverage: u8,
     pub ports: Vec<Port>,
     pub host_scripts: Vec<(String, String)>,
     pub os_guess: String,

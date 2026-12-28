@@ -97,7 +97,9 @@ fn pair(before: &[Device], after: &[Device]) -> Vec<(usize, usize)> {
 fn changes(old: &Device, new: &Device) -> Vec<Change> {
     // A deeper scan looks at more. Only what both scans checked can be compared.
     let both_deep = old.evidence.deep && new.evidence.deep;
-    let (old, new) = (&usual_part(old, both_deep), &usual_part(new, both_deep));
+    let coverage = old.evidence.coverage.min(new.evidence.coverage);
+    let usual = |device| usual_part(device, both_deep, coverage);
+    let (old, new) = (&usual(old), &usual(new));
     let mut list = Vec::new();
     let mut add = |text: String, alert| list.push(Change { text, alert });
     let (a, b) = (&old.evidence, &new.evidence);
@@ -139,13 +141,17 @@ fn changes(old: &Device, new: &Device) -> Vec<Change> {
     list
 }
 
-/// The device as a normal scan sees it.
-fn usual_part(device: &Device, everything: bool) -> Device {
+/// The device as a normal scan sees it, or everything if both scans were deep.
+fn usual_part(device: &Device, deep: bool, coverage: u8) -> Device {
     let mut e = device.evidence.clone();
-    if !everything {
-        e.ports.retain(|p| nmap::is_usual_port(p.number));
-        e.ports.iter_mut().for_each(|p| p.scripts.retain(|(id, _)| nmap::is_usual_script(id)));
-        e.host_scripts.retain(|(id, _)| nmap::is_usual_script(id));
+    let script = |id: &str| {
+        // A deep scan runs these extra ones in every version.
+        nmap::is_usual_script(id, coverage) || deep && !nmap::is_usual_script(id, nmap::COVERAGE)
+    };
+    e.ports.iter_mut().for_each(|p| p.scripts.retain(|(id, _)| script(id)));
+    e.host_scripts.retain(|(id, _)| script(id));
+    if !deep {
+        e.ports.retain(|p| nmap::is_usual_port(p.number, coverage));
         e.os_guess.clear();
     }
     let mut part = Device::new(device.ip, e, device.stage);
@@ -226,6 +232,19 @@ mod tests {
         assert_eq!((c.same, c.changed.len()), (2, 0));
         let c = compare(&audit(&two), &audit(&two[1..]));
         assert_eq!((c.removed.len(), c.same), (1, 1));
+    }
+
+    #[test]
+    fn checks_that_an_older_version_lacked_are_not_changes() {
+        let old = device(5, Some(1), vec![port(445, "")]);
+        let mut new = device(5, Some(1), vec![port(445, ""), port(1433, "")]);
+        new.evidence.coverage = 1;
+        let signing = "Message signing enabled but not required";
+        new.evidence.host_scripts = vec![("smb2-security-mode".into(), signing.into())];
+        assert_eq!(compare(&audit(std::slice::from_ref(&old)), &audit(std::slice::from_ref(&new))).same, 1);
+        let mut later = old;
+        later.evidence.coverage = 1;
+        assert_eq!(compare(&audit(&[later]), &audit(&[new])).changed.len(), 1);
     }
 
     #[test]

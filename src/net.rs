@@ -9,6 +9,8 @@ pub struct Network {
     pub ip: Ipv4Addr,
     pub prefix: u8,
     pub gateway: Option<Ipv4Addr>,
+    /// The name servers this network uses, wherever they are.
+    pub dns: Vec<Ipv4Addr>,
 }
 
 impl Network {
@@ -34,6 +36,12 @@ impl Network {
             return (0..size).map(|i| Ipv4Addr::from(base + i as u32)).collect();
         }
         (1..size - 1).map(|i| Ipv4Addr::from(base + i as u32)).collect()
+    }
+
+    /// Name servers inside a private network. Asking any other one for the names of
+    /// devices would tell a company on the internet which addresses are in use here.
+    pub fn local_dns(&self) -> Vec<Ipv4Addr> {
+        self.dns.iter().copied().filter(Ipv4Addr::is_private).collect()
     }
 
     pub fn contains(&self, ip: Ipv4Addr) -> bool {
@@ -75,7 +83,7 @@ mod tests {
     use super::*;
 
     fn network(ip: [u8; 4], prefix: u8) -> Network {
-        Network { adapter: "test".into(), ip: ip.into(), prefix, gateway: None }
+        Network { adapter: "test".into(), ip: ip.into(), prefix, gateway: None, dns: Vec::new() }
     }
 
     #[test]
@@ -86,6 +94,13 @@ mod tests {
         assert_eq!(hosts.len(), 254);
         assert_eq!(hosts[0], Ipv4Addr::new(10, 0, 0, 1));
         assert_eq!(hosts[253], Ipv4Addr::new(10, 0, 0, 254));
+    }
+
+    #[test]
+    fn only_private_name_servers_are_asked() {
+        let mut n = network([10, 0, 0, 7], 24);
+        n.dns = vec![[8, 8, 8, 8].into(), [10, 0, 0, 1].into(), [127, 0, 0, 53].into(), [1, 1, 1, 1].into()];
+        assert_eq!(n.local_dns(), [Ipv4Addr::new(10, 0, 0, 1)]);
     }
 
     #[test]

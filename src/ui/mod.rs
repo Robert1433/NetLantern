@@ -470,5 +470,6 @@ fn demo_network() -> Network {
         ip: Ipv4Addr::new(192, 0, 2, 10),
         prefix: 24,
         gateway: Some(Ipv4Addr::new(192, 0, 2, 1)),
+        dns: Vec::new(),
     }
 }

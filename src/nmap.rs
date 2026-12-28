@@ -1,6 +1,7 @@
 //! The bundled Nmap: unpacking it, running it and reading its XML output.
 
 use crate::model::{Evidence, Mac, Port};
+use crate::net::Network;
 use crate::os;
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
@@ -61,12 +62,13 @@ impl Nmap {
     }
 
     /// Finds the addresses that answer, with their MAC and DNS name when known.
-    pub fn discover(&self, cidr: &str, cancel: &AtomicBool) -> Result<HashMap<Ipv4Addr, Evidence>, String> {
-        let mut args = vec!["-sn", "-T4", "--max-retries", "2", "-oX", "-"];
-        if !self.raw {
-            args.push("--unprivileged");
-        }
-        args.push(cidr);
+    pub fn discover(
+        &self,
+        network: &Network,
+        cancel: &AtomicBool,
+    ) -> Result<HashMap<Ipv4Addr, Evidence>, String> {
+        let args = discover_args(network, self.raw);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
         parse(&self.run(&args, cancel, Duration::from_secs(120))?)
     }
 
@@ -188,6 +190,24 @@ impl Nmap {
             false => lines.join(" ").chars().take(240).collect(),
         })
     }
+}
+
+fn discover_args(network: &Network, raw: bool) -> Vec<String> {
+    let mut args: Vec<String> =
+        ["-sn", "-T4", "--max-retries", "2", "-oX", "-"].into_iter().map(str::to_owned).collect();
+    // Left alone, Nmap asks the name servers of this PC, which are often on the internet.
+    let dns = network.local_dns();
+    if dns.is_empty() {
+        args.push("-n".into());
+    } else {
+        let list: Vec<String> = dns.iter().map(ToString::to_string).collect();
+        args.extend(["--dns-servers".into(), list.join(",")]);
+    }
+    if !raw {
+        args.push("--unprivileged".into());
+    }
+    args.push(network.cidr());
+    args
 }
 
 /// Makes the folder match the bundle: writes files that are missing or differ, and
@@ -331,6 +351,24 @@ fn scripts(node: roxmltree::Node) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_are_never_looked_up_on_the_internet() {
+        let mut network = Network {
+            adapter: String::new(),
+            ip: [10, 0, 0, 7].into(),
+            prefix: 24,
+            gateway: None,
+            dns: vec![[8, 8, 8, 8].into()],
+        };
+        let args = discover_args(&network, false);
+        assert!(args.contains(&"-n".to_owned()) && !args.contains(&"--dns-servers".to_owned()));
+        network.dns.push([10, 0, 0, 1].into());
+        let args = discover_args(&network, false);
+        let at = args.iter().position(|a| a == "--dns-servers").unwrap();
+        assert_eq!(args[at + 1], "10.0.0.1");
+        assert!(!args.contains(&"-n".to_owned()));
+    }
 
     const SAMPLE: &str = r#"<?xml version="1.0"?><!DOCTYPE nmaprun>
 <nmaprun><host><status state="up"/>

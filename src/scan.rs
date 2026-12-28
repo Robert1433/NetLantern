@@ -106,7 +106,7 @@ fn discover(
     let source = network.ip;
     // Four independent ways of finding devices; each one catches some that others miss.
     let (hosts, macs, upnp, bonjour) = std::thread::scope(|scope| {
-        let hosts = scope.spawn(|| nmap.map(|n| n.discover(&network.cidr(), cancel)));
+        let hosts = scope.spawn(|| nmap.map(|n| n.discover(network, cancel)));
         let macs = scope.spawn(|| os::arp_sweep(source, &network.hosts(), cancel));
         let upnp = scope.spawn(move || ssdp::discover(source));
         let bonjour = scope.spawn(move || mdns::discover(source));

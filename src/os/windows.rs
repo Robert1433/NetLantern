@@ -317,6 +317,12 @@ pub fn networks() -> Vec<Network> {
                 gateway = ipv4(&(*g).Address);
                 g = (*g).Next;
             }
+            let mut dns = Vec::new();
+            let mut d = a.FirstDnsServerAddress;
+            while !d.is_null() {
+                dns.extend(ipv4(&(*d).Address));
+                d = (*d).Next;
+            }
             let mut u = a.FirstUnicastAddress;
             while !u.is_null() {
                 let prefix = (*u).OnLinkPrefixLength;
@@ -327,7 +333,7 @@ pub fn networks() -> Vec<Network> {
                 {
                     found.push((
                         a.Ipv4Metric,
-                        Network { adapter: from_wide(a.FriendlyName), ip, prefix, gateway },
+                        Network { adapter: from_wide(a.FriendlyName), ip, prefix, gateway, dns: dns.clone() },
                     ));
                 }
                 u = (*u).Next;

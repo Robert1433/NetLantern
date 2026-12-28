@@ -2,7 +2,7 @@
 
 use super::theme::{self, Palette, palette};
 use super::{App, View, primary};
-use crate::history::{Annotation, Audit, Login, Summary};
+use crate::history::{Annotation, Audit, Login, Status, Summary};
 use crate::model::{Device, Kind, Stage};
 use crate::os;
 use eframe::egui::{
@@ -100,7 +100,11 @@ impl App {
                 continue;
             }
             if let Some((note, audit)) = self.memory.find(device, &self.devices) {
-                self.audit.annotations.insert(device.ip, note.clone());
+                let note = note.for_new_audit();
+                if note.is_empty() {
+                    continue;
+                }
+                self.audit.annotations.insert(device.ip, note);
                 self.origins.insert(device.ip, audit.to_owned());
             }
         }
@@ -163,6 +167,7 @@ impl App {
             let name = TextEdit::singleline(&mut note.name).hint_text(&*device.report.name);
             field(ui, p, "Name", name);
             category(ui, p, device, &mut note.kind);
+            status(ui, p, &mut note.status);
             let notes = TextEdit::multiline(&mut note.notes)
                 .hint_text("Where it is, who looks after it, what you found")
                 .desired_rows(2);
@@ -289,6 +294,7 @@ impl App {
                 self.scanned = true;
                 self.problem = None;
                 self.search.clear();
+                self.filter = None;
                 self.editing = Editing::default();
                 self.view = View::Devices;
             }
@@ -380,6 +386,16 @@ fn category(ui: &mut Ui, p: Palette, device: &Device, chosen: &mut Option<Kind>)
             name_for_screen_readers(&list.response, "Category");
             ui.add(Label::new(RichText::new(explain(device, *chosen)).small().color(p.muted)).wrap());
             ui.add_space(4.0);
+        });
+    });
+}
+
+fn status(ui: &mut Ui, p: Palette, status: &mut Status) {
+    labelled(ui, p, "Status", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for choice in Status::ALL {
+                ui.selectable_value(status, choice, choice.label());
+            }
         });
     });
 }

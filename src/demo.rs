@@ -1,7 +1,7 @@
 //! Made-up devices for screenshots and for trying the app without a scan.
 //! All addresses come from the ranges reserved for documentation.
 
-use crate::history::{Annotation, Audit, Login};
+use crate::history::{Annotation, Audit, Login, Status};
 use crate::model::*;
 use std::net::Ipv4Addr;
 
@@ -183,11 +183,16 @@ pub fn audit() -> Audit {
         Annotation {
             name: "Front desk PC".into(),
             kind: None,
+            status: Status::Problem,
             notes: "Reception, ground floor. Remote Desktop should be limited to the office network.".into(),
             logins: vec![login],
             edited: 0,
         },
     );
+    for host in [1, 20, 40] {
+        let checked = Annotation { status: Status::Checked, ..Default::default() };
+        audit.annotations.insert(Ipv4Addr::new(192, 0, 2, host), checked);
+    }
     audit
 }
 

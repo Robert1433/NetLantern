@@ -136,7 +136,8 @@ pub fn install(ctx: &egui::Context) {
             v.weak_text_color = Some(p.muted);
             v.hyperlink_color = p.setup;
             v.selection.bg_fill = p.glow.gamma_multiply(0.35);
-            v.selection.stroke = Stroke::new(1.5, p.glow);
+            // Also the text of a selected button, so it has to be easy to read.
+            v.selection.stroke = Stroke::new(1.5, p.text);
             let radius = CornerRadius::same(8);
             for (w, fill, stroke) in [
                 (&mut v.widgets.noninteractive, p.panel, p.line),

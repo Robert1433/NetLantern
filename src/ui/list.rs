@@ -3,7 +3,7 @@
 use super::theme::{self, icon, palette};
 use super::{App, icon_text};
 use crate::compare::display_name;
-use crate::history::Annotation;
+use crate::history::{Annotation, Audit, Status};
 use crate::model::{Device, Kind, Stage};
 use eframe::egui::{self, Label, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};
 
@@ -27,7 +27,29 @@ impl App {
             format!("{total} devices")
         };
         ui.add_space(2.0);
-        ui.label(RichText::new(status).small().color(p.muted));
+        ui.horizontal(|ui| {
+            let count = |status| self.devices.iter().filter(|d| status_of(&self.audit, d) == status).count();
+            let open = count(Status::Open);
+            let started = self.scan.is_none() && open < total;
+            let progress = if started { format!("{open} of {total} not checked") } else { status };
+            ui.label(RichText::new(progress).small().color(p.muted));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let list = egui::ComboBox::from_id_salt("filter")
+                    .width(150.0)
+                    .selected_text(self.filter.map_or("All devices", Status::label))
+                    .show_ui(ui, |ui| {
+                        let mut picked = ui.selectable_value(&mut self.filter, None, "All devices").clicked();
+                        for status in Status::ALL {
+                            let text = format!("{} ({})", status.label(), count(status));
+                            picked |= ui.selectable_value(&mut self.filter, Some(status), text).clicked();
+                        }
+                        if picked {
+                            ui.close();
+                        }
+                    });
+                super::audits::name_for_screen_readers(&list.response, "Show");
+            });
+        });
 
         let search = self.search.trim().to_lowercase();
         let mut clicked = None;
@@ -39,6 +61,7 @@ impl App {
                     .devices
                     .iter()
                     .filter(|d| d.report.kind == kind && matches(d, note(d), &search))
+                    .filter(|d| self.filter.is_none_or(|f| f == status_of(&self.audit, d)))
                     .collect();
                 if group.is_empty() {
                     continue;
@@ -55,7 +78,7 @@ impl App {
             }
             if shown == 0 {
                 ui.add_space(24.0);
-                ui.label(RichText::new("No device matches your search.").color(p.muted));
+                ui.label(RichText::new("No device matches.").color(p.muted));
             }
         });
         if clicked.is_some() {
@@ -63,6 +86,10 @@ impl App {
             self.selected = clicked;
         }
     }
+}
+
+fn status_of(audit: &Audit, device: &Device) -> Status {
+    audit.annotations.get(&device.ip).map(|n| n.status).unwrap_or_default()
 }
 
 /// Passwords are never searched, so typing one does not reveal where it is used.
@@ -83,11 +110,16 @@ fn matches(device: &Device, note: Option<&Annotation>, search: &str) -> bool {
 
 fn row(ui: &mut Ui, device: &Device, note: Option<&Annotation>, selected: bool) -> egui::Response {
     let name = display_name(device, note);
+    let status = note.map(|n| n.status).unwrap_or_default();
     let p = palette(ui);
     let r = &device.report;
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 56.0), Sense::click());
     response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, true, selected, format!("{name}, {}", r.kind.label()))
+        let mut text = format!("{name}, {}", r.kind.label());
+        if status != Status::Open {
+            text += &format!(", {}", status.label());
+        }
+        egui::WidgetInfo::selected(egui::Role::Button, true, selected, text)
     });
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if !ui.is_rect_visible(rect) {
@@ -114,7 +146,21 @@ fn row(ui: &mut Ui, device: &Device, note: Option<&Annotation>, selected: bool) 
         right -= 24.0;
     }
 
-    if note.is_some() {
+    // A small sign on the badge, like a sticker.
+    let mark = match status {
+        Status::Open => None,
+        Status::Checked => Some((p.ready, icon::CHECK)),
+        Status::Problem => Some((p.alert, icon::WARNING)),
+        Status::Solved => Some((p.setup, icon::CHECK)),
+    };
+    if let Some((color, glyph)) = mark {
+        let at = badge + vec2(13.0, 12.0);
+        ui.painter().circle_filled(at, 9.0, if selected { p.hover } else { p.panel });
+        icon_text(ui, at, glyph, 11.0, color);
+    }
+
+    let written = |n: &Annotation| !Annotation { status: Status::Open, ..n.clone() }.is_empty();
+    if note.is_some_and(written) {
         icon_text(ui, egui::pos2(right - 8.0, rect.center().y), icon::NOTE, 13.0, p.muted);
         right -= 24.0;
     }

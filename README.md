@@ -44,6 +44,7 @@ A home network usually takes less than a minute. Phones that are asleep may appe
 
 - **Your notes.** Give any device your own name, a description and as many logins as you need.
 - **Category.** NetLantern shows why it put a device in a category. If it is wrong, pick the right one from the list. The actions change to match.
+- **Status.** Mark each device as checked, with a problem, or solved, and show only the ones that are left. A new audit starts from zero, but a problem stays marked until you solve it.
 - **Audit name.** Select **Save this audit**, or just write a note, and the scan is saved. Change its name above the device list.
 - **Saved audits.** Open, rename or delete earlier audits. Changes are saved as you type.
 - **Compare.** Select **Compare** next to a saved audit to see what changed since an earlier one: new and missing devices, opened and closed ports, new versions and new security problems.

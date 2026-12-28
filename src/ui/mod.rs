@@ -7,7 +7,7 @@ mod list;
 pub mod theme;
 
 use crate::actions;
-use crate::history::{Audit, Memory, Store, Summary};
+use crate::history::{Audit, Memory, Status, Store, Summary};
 use crate::model::{Action, Device, Stage};
 use crate::net::Network;
 use crate::nmap::Nmap;
@@ -71,6 +71,8 @@ pub struct App {
     devices: Vec<Device>,
     selected: Option<Ipv4Addr>,
     search: String,
+    /// Show only the devices with this status.
+    filter: Option<Status>,
     problem: Option<String>,
     toast: Option<(String, Instant)>,
     screenshot: Option<std::path::PathBuf>,
@@ -109,6 +111,7 @@ impl App {
             devices: Vec::new(),
             selected: None,
             search: String::new(),
+            filter: None,
             problem: None,
             toast: None,
             screenshot: options.screenshot,
@@ -149,6 +152,7 @@ impl App {
         self.view = View::Devices;
         self.live = true;
         self.devices.clear();
+        self.filter = None;
         self.selected = None;
         self.deep = None;
         self.problem = None;

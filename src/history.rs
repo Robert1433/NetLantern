@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
-const FORMAT: u32 = 1;
+/// 2: notes have a status. Version 0.2.0 would drop it when saving.
+const FORMAT: u32 = 2;
 const EXTENSION: &str = "audit";
 
 /// Deliberately without `Debug`, so a password cannot end up in a log.
@@ -28,6 +29,29 @@ impl Login {
     }
 }
 
+/// How far the user is with one device. Saved by name, so do not rename these.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Status {
+    #[default]
+    Open,
+    Checked,
+    Problem,
+    Solved,
+}
+
+impl Status {
+    pub const ALL: [Status; 4] = [Status::Open, Status::Checked, Status::Problem, Status::Solved];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Open => "Not checked",
+            Status::Checked => "Checked",
+            Status::Problem => "Has a problem",
+            Status::Solved => "Solved",
+        }
+    }
+}
+
 /// What the user wrote about one device.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -35,6 +59,7 @@ pub struct Annotation {
     pub name: String,
     /// The user's own category, or none to use the recognised one.
     pub kind: Option<Kind>,
+    pub status: Status,
     pub notes: String,
     pub logins: Vec<Login>,
     /// When the user last changed it, in seconds since 1970. Zero if never.
@@ -47,9 +72,17 @@ impl Annotation {
         !self.is_empty() || self.edited > 0
     }
 
+    /// The note for a new audit. The device has to be checked again, but a problem
+    /// stays one until the user says that it is solved.
+    pub fn for_new_audit(&self) -> Self {
+        let status = if self.status == Status::Problem { Status::Problem } else { Status::Open };
+        Self { status, ..self.clone() }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.name.trim().is_empty()
             && self.kind.is_none()
+            && self.status == Status::Open
             && self.notes.trim().is_empty()
             && self.logins.iter().all(Login::is_empty)
     }
@@ -223,6 +256,7 @@ impl Store {
             audit.id =
                 (0..).map(|n| format!("{base}-{n}")).find(|id| !self.path(id).exists()).unwrap_or_default();
         }
+        audit.format = audit.format.max(FORMAT);
         let json = serde_json::to_vec(audit).map_err(|e| e.to_string())?;
         let encrypted = os::encrypt(&json)?;
         // Write next to the old file first, so a crash never leaves half an audit.
@@ -325,6 +359,7 @@ mod tests {
         let note = Annotation {
             name: "Front desk".into(),
             kind: None,
+            status: Status::Problem,
             notes: "Line 1\nLine 2".into(),
             logins: vec![login],
             edited: 0,
@@ -398,6 +433,24 @@ mod tests {
         let old = r#"{"name":"Desk","notes":"","logins":[],"edited":5}"#;
         let note: Annotation = serde_json::from_str(old).unwrap();
         assert!(note.name == "Desk" && note.kind.is_none());
+    }
+
+    #[test]
+    fn a_new_audit_starts_with_unchecked_devices() {
+        let with = |status| Annotation { status, ..Default::default() };
+        assert!(with(Status::Checked).for_new_audit().is_empty());
+        assert!(with(Status::Solved).for_new_audit().is_empty());
+        assert_eq!(with(Status::Problem).for_new_audit().status, Status::Problem);
+        assert!(!with(Status::Checked).is_empty());
+    }
+
+    #[test]
+    fn older_audits_are_saved_in_the_new_format() {
+        let store = Store::temporary();
+        let mut old = audit();
+        old.format = 1;
+        store.save(&mut old).unwrap();
+        assert_eq!(store.load(&old.id).unwrap().format, FORMAT);
     }
 
     #[test]

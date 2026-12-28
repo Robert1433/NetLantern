@@ -176,8 +176,8 @@ fn font_files() -> [Option<FontData>; 3] {
 fn font_files() -> [Option<FontData>; 3] {
     let own = |bytes| Some(FontData::from_static(bytes));
     [
-        own(include_bytes!("../../assets/linux/Inter-Regular.ttf")),
-        own(include_bytes!("../../assets/linux/Inter-SemiBold.ttf")),
+        own(include_bytes!("../../assets/fonts/Inter-Regular.ttf")),
+        own(include_bytes!("../../assets/fonts/Inter-SemiBold.ttf")),
         own(include_bytes!("../../assets/linux/icons.ttf")),
     ]
 }

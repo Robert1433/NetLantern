@@ -3,7 +3,9 @@
 mod audits;
 mod compare;
 mod detail;
+mod files;
 mod list;
+mod report;
 pub mod theme;
 
 use crate::actions;
@@ -32,6 +34,8 @@ pub struct Options {
     pub history: bool,
     /// Start on the page that compares two audits.
     pub compare: bool,
+    /// Start on the page that makes a report.
+    pub report: bool,
     pub screenshot: Option<std::path::PathBuf>,
 }
 
@@ -40,6 +44,7 @@ enum View {
     Devices,
     History,
     Compare,
+    Report,
 }
 
 pub struct App {
@@ -49,6 +54,10 @@ pub struct App {
     audit: Audit,
     history: Vec<Summary>,
     comparison: Option<compare::Page>,
+    report: Option<report::Page>,
+    /// The file dialog to open next, and the one that is open.
+    wanted: Option<files::Wanted>,
+    dialog: Option<files::Dialog>,
     /// Notes from saved audits, held only while a scan is running.
     memory: Memory,
     /// The audits that notes in the current scan were copied from.
@@ -93,6 +102,9 @@ impl App {
             audit: Audit::default(),
             history: Vec::new(),
             comparison: None,
+            report: None,
+            wanted: None,
+            dialog: None,
             memory: Memory::default(),
             origins: BTreeMap::new(),
             unreadable: 0,
@@ -136,6 +148,11 @@ impl App {
             && let Some(id) = app.history.first().map(|a| a.id.clone())
         {
             app.compare_audit(&id);
+        }
+        if options.report
+            && let Some(id) = app.history.first().map(|a| a.id.clone())
+        {
+            app.report_audit(&id);
         }
         app
     }
@@ -399,6 +416,7 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.receive();
+        self.receive_file();
         // Scan results arrive without the user's categories, and notes can change them.
         self.audit.apply_kinds(&mut self.devices);
         self.save_when_due(ctx);
@@ -408,13 +426,14 @@ impl eframe::App for App {
         self.save_now();
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let p = palette(ui);
         ui.painter().rect_filled(ui.max_rect(), 0.0, p.back);
         self.top_bar(ui);
         if self.view != View::Devices {
             CentralPanel::default().frame(Frame::new().fill(p.back)).show(ui, |ui| match self.view {
                 View::Compare => self.compare_page(ui),
+                View::Report => self.report_page(ui),
                 _ => self.history_page(ui),
             });
         } else if self.devices.is_empty() {
@@ -429,6 +448,7 @@ impl eframe::App for App {
                 .show(ui, |ui| self.device_list(ui));
             CentralPanel::default().frame(Frame::new().fill(p.back)).show(ui, |ui| self.device_detail(ui));
         }
+        self.open_dialog(ui.ctx(), frame);
         self.toast(ui);
         self.take_screenshot(ui);
     }

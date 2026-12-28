@@ -47,6 +47,7 @@ A home network usually takes less than a minute. Phones that are asleep may appe
 - **Status.** Mark each device as checked, with a problem, or solved, and show only the ones that are left. A new audit starts from zero, but a problem stays marked until you solve it.
 - **Audit name.** Select **Save this audit**, or just write a note, and the scan is saved. Change its name above the device list.
 - **Saved audits.** Open, rename or delete earlier audits. Changes are saved as you type.
+- **Report.** Select **Report** next to a saved audit to get a PDF or an Excel workbook you can hand over. It lists what needs attention and every device with its details. Usernames and passwords are left out unless you ask for them, because the file is not encrypted.
 - **Compare.** Select **Compare** next to a saved audit to see what changed since an earlier one: new and missing devices, opened and closed ports, new versions and new security problems.
 
 Each scan is a separate audit. When a new scan finds a device that you already have notes for, NetLantern copies the latest notes, category and logins to it and shows which audit they come from. Earlier audits stay as they were. The new audit is saved once you change something or select **Save this audit**.
@@ -137,6 +138,6 @@ To try the interface without scanning, run:
 
 ## Licence
 
-NetLantern is distributed under the [Nmap Public Source License](LICENSE), because it includes and runs Nmap. The Linux version also includes the [Inter](https://rsms.me/inter/) font and icons from [Phosphor](https://phosphoricons.com/), whose licences are in [`assets/linux`](assets/linux). See [`third_party/nmap`](third_party/nmap/README.md) for what is bundled and where its source code is.
+NetLantern is distributed under the [Nmap Public Source License](LICENSE), because it includes and runs Nmap. It also includes the [Inter](https://rsms.me/inter/) font ([licence](assets/fonts/Inter-LICENSE.txt)), and the Linux version has icons from [Phosphor](https://phosphoricons.com/) ([licence](assets/linux/Phosphor-LICENSE.txt)). See [`third_party/nmap`](third_party/nmap/README.md) for what is bundled and where its source code is.
 
 NetLantern is an independent project. It is not affiliated with or endorsed by the Nmap Project.

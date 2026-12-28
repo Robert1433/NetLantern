@@ -193,6 +193,7 @@ pub fn audit() -> Audit {
         let checked = Annotation { status: Status::Checked, ..Default::default() };
         audit.annotations.insert(Ipv4Addr::new(192, 0, 2, host), checked);
     }
+    audit.set_devices(&devices());
     audit
 }
 

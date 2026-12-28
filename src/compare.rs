@@ -154,7 +154,7 @@ fn usual_part(device: &Device, everything: bool) -> Device {
 }
 
 /// Warnings about security. Ink levels change all the time and say nothing here.
-fn security(device: &Device) -> Vec<&str> {
+pub fn security(device: &Device) -> Vec<&str> {
     let is_ink = |e: &Evidence, w: &str| {
         e.printer.iter().flat_map(|p| &p.supplies).any(|s| !s.name.is_empty() && w.starts_with(&s.name))
     };

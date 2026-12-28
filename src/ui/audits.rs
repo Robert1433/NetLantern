@@ -32,6 +32,7 @@ enum Request {
     Rename(String, String),
     Delete(String),
     Compare(String),
+    Report(String),
 }
 
 impl App {
@@ -114,7 +115,7 @@ impl App {
         (self.history, self.unreadable) = self.store.list();
     }
 
-    fn say(&mut self, message: impl Into<String>) {
+    pub(super) fn say(&mut self, message: impl Into<String>) {
         self.toast = Some((message.into(), Instant::now()));
     }
 
@@ -245,7 +246,7 @@ impl App {
         let mut request = None;
         ScrollArea::vertical().auto_shrink(false).id_salt("history").show(ui, |ui| {
             Frame::new().inner_margin(Margin::symmetric(28, 22)).show(ui, |ui| {
-                ui.set_max_width(ui.available_width().min(780.0));
+                ui.set_max_width(ui.available_width().min(880.0));
                 ui.label(RichText::new("Saved audits").font(theme::strong(24.0)).color(p.text));
                 ui.add_space(10.0);
                 if self.history.is_empty() {
@@ -275,6 +276,7 @@ impl App {
             Some(Request::Rename(id, name)) => self.rename_audit(&id, name),
             Some(Request::Delete(id)) => self.delete_audit(&id),
             Some(Request::Compare(id)) => self.compare_audit(&id),
+            Some(Request::Report(id)) => self.report_audit(&id),
             None => {}
         }
     }
@@ -464,7 +466,7 @@ fn history_row(
             return;
         }
         ui.horizontal(|ui| {
-            let width = (ui.available_width() - if can.compare { 365.0 } else { 270.0 }).max(160.0);
+            let width = (ui.available_width() - if can.compare { 440.0 } else { 345.0 }).max(160.0);
             ui.allocate_ui_with_layout(vec2(width, 40.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 1.0;
@@ -490,6 +492,9 @@ fn history_row(
                 }
                 if ui.button("Rename").clicked() {
                     editing.renaming = Some((audit.id.clone(), audit.title.clone()));
+                }
+                if ui.button("Report").on_hover_text("Save as PDF or for Excel").clicked() {
+                    request = Some(Request::Report(audit.id.clone()));
                 }
                 if can.compare
                     && ui.button("Compare").on_hover_text("See what changed since an earlier audit").clicked()

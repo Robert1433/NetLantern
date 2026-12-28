@@ -11,6 +11,7 @@ mod net;
 mod nmap;
 mod os;
 mod probe;
+mod report;
 mod scan;
 mod ui;
 
@@ -38,6 +39,7 @@ fn main() {
             "--light" => options.light = true,
             "--history" => options.history = true,
             "--compare" => options.compare = true,
+            "--report" => options.report = true,
             "--select" => options.select = args.next().and_then(|n| n.parse().ok()),
             "--screenshot" => options.screenshot = args.next().map(Into::into),
             _ => eprintln!("Unknown option {arg}"),

@@ -24,6 +24,16 @@ const PORTS: &str = "21-23,53,80-82,88,111,135,139,443,445,515,548,554,631,873,1
 8443,8554,8728,8883,8888,9000,9080,9090,9100,9197,9295,9999,10000,22000,32400,34567,37777,47984,\
 47989,49152,55000,62078";
 
+/// Is this one of the ports that every scan checks?
+pub fn is_usual_port(number: u16) -> bool {
+    PORTS.split(',').any(|part| match part.split_once('-') {
+        Some((from, to)) => {
+            from.parse().is_ok_and(|from| number >= from) && to.parse().is_ok_and(|to| number <= to)
+        }
+        None => part.parse() == Ok(number),
+    })
+}
+
 /// Scripts read what a service tells every visitor. None of them tries to log in,
 /// not even anonymously; keep it that way when adding one.
 const SCRIPTS: &str = "http-title,ssl-cert,smb-protocols,rdp-ntlm-info,vnc-info";
@@ -282,7 +292,8 @@ fn parse(xml: &str) -> Result<HashMap<Ipv4Addr, Evidence>, String> {
             continue;
         }
         let mut ip = None;
-        let mut evidence = Evidence::default();
+        let unfinished = host.attribute("timedout") == Some("true");
+        let mut evidence = Evidence { unfinished, ..Default::default() };
         for address in host.children().filter(|n| n.has_tag_name("address")) {
             let value = address.attribute("addr").unwrap_or_default();
             match address.attribute("addrtype") {
@@ -351,6 +362,12 @@ fn scripts(node: roxmltree::Node) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_the_usual_ports() {
+        assert!([21, 22, 23, 80, 8001, 62078].into_iter().all(is_usual_port));
+        assert!(![20, 24, 1234, 8003].into_iter().any(is_usual_port));
+    }
 
     #[test]
     fn names_are_never_looked_up_on_the_internet() {

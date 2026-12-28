@@ -190,3 +190,30 @@ pub fn audit() -> Audit {
     );
     audit
 }
+
+/// The same office a few months earlier, to show what a comparison finds.
+pub fn earlier_audit() -> Audit {
+    let mut list = devices();
+    list.retain(|d| !matches!(d.ip.octets()[3], 31 | 60));
+    for device in &mut list {
+        let mut evidence = device.evidence.clone();
+        match device.ip.octets()[3] {
+            14 => evidence.ports.retain(|p| p.number != 3389),
+            40 => evidence.ports.push(port(23, "telnet", "")),
+            _ => continue,
+        }
+        *device = Device::new(device.ip, evidence, Stage::Done);
+    }
+    let evidence = Evidence {
+        mac: Some([0x00, 0x00, 0x5E, 0x00, 0x53, 45]),
+        netbios_name: "OLD-LAPTOP".into(),
+        ports: vec![port(445, "microsoft-ds", "")],
+        ..Default::default()
+    };
+    list.push(Device::new(Ipv4Addr::new(192, 0, 2, 45), evidence, Stage::Done));
+    let mut audit = Audit::new("Wi-Fi  ·  192.0.2.0/24".into());
+    audit.name = "Example office, spring".into();
+    audit.scanned -= 100 * 24 * 3600;
+    audit.set_devices(&list);
+    audit
+}

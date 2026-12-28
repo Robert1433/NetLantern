@@ -1,6 +1,7 @@
 //! The window: a list of devices on the left, the selected one on the right.
 
 mod audits;
+mod compare;
 mod detail;
 mod list;
 pub mod theme;
@@ -29,6 +30,8 @@ pub struct Options {
     pub select: Option<usize>,
     /// Start on the page with saved audits.
     pub history: bool,
+    /// Start on the page that compares two audits.
+    pub compare: bool,
     pub screenshot: Option<std::path::PathBuf>,
 }
 
@@ -36,6 +39,7 @@ pub struct Options {
 enum View {
     Devices,
     History,
+    Compare,
 }
 
 pub struct App {
@@ -44,6 +48,7 @@ pub struct App {
     /// The audit on screen. It has no file until it is saved.
     audit: Audit,
     history: Vec<Summary>,
+    comparison: Option<compare::Page>,
     /// Notes from saved audits, held only while a scan is running.
     memory: Memory,
     /// The audits that notes in the current scan were copied from.
@@ -85,6 +90,7 @@ impl App {
             store: if options.demo { Store::temporary() } else { Store::open() },
             audit: Audit::default(),
             history: Vec::new(),
+            comparison: None,
             memory: Memory::default(),
             origins: BTreeMap::new(),
             unreadable: 0,
@@ -113,6 +119,7 @@ impl App {
         {
             app.devices = crate::demo::devices();
             app.audit = crate::demo::audit();
+            let _ = app.store.save(&mut crate::demo::earlier_audit());
             app.touch();
             app.save_now();
             app.scanned = true;
@@ -121,6 +128,11 @@ impl App {
         app.refresh_history();
         if options.history {
             app.view = View::History;
+        }
+        if options.compare
+            && let Some(id) = app.history.first().map(|a| a.id.clone())
+        {
+            app.compare_audit(&id);
         }
         app
     }
@@ -226,7 +238,7 @@ impl App {
                     if response.clicked() {
                         ui.ctx().set_theme(if dark { egui::Theme::Light } else { egui::Theme::Dark });
                     }
-                    let in_history = self.view == View::History;
+                    let in_history = self.view != View::Devices;
                     let audits = Button::new("Saved audits").min_size(vec2(110.0, 36.0)).selected(in_history);
                     if ui.add(audits).clicked() {
                         self.save_now();
@@ -396,8 +408,11 @@ impl eframe::App for App {
         let p = palette(ui);
         ui.painter().rect_filled(ui.max_rect(), 0.0, p.back);
         self.top_bar(ui);
-        if self.view == View::History {
-            CentralPanel::default().frame(Frame::new().fill(p.back)).show(ui, |ui| self.history_page(ui));
+        if self.view != View::Devices {
+            CentralPanel::default().frame(Frame::new().fill(p.back)).show(ui, |ui| match self.view {
+                View::Compare => self.compare_page(ui),
+                _ => self.history_page(ui),
+            });
         } else if self.devices.is_empty() {
             CentralPanel::default()
                 .frame(Frame::new().fill(p.back).inner_margin(24))

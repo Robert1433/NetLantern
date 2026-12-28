@@ -1,8 +1,8 @@
 //! The list of devices, grouped by category.
 
-use super::audits::display_name;
 use super::theme::{self, icon, palette};
 use super::{App, icon_text};
+use crate::compare::display_name;
 use crate::history::Annotation;
 use crate::model::{Device, Kind, Stage};
 use eframe::egui::{self, Label, RichText, ScrollArea, Sense, TextEdit, Ui, vec2};

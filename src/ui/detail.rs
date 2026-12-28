@@ -1,8 +1,8 @@
 //! Everything about the selected device, starting with what can be done with it.
 
-use super::audits::display_name;
 use super::theme::{self, Palette, icon, palette};
 use super::{App, icon_text, notifier};
+use crate::compare::display_name;
 use crate::model::{Action, Capability, Device, Readiness, Stage, Supply};
 use crate::scan;
 use eframe::egui::{

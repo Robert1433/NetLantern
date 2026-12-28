@@ -1,0 +1,231 @@
+//! What changed between two audits.
+
+use crate::history::{Annotation, Audit, Identity};
+use crate::model::{Device, Evidence, Kind};
+use crate::nmap;
+use std::net::Ipv4Addr;
+
+/// One device, as the comparison shows it.
+#[derive(Debug)]
+pub struct Entry {
+    pub ip: Ipv4Addr,
+    pub name: String,
+    pub kind: Kind,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Change {
+    pub text: String,
+    /// A new security problem.
+    pub alert: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct Comparison {
+    pub added: Vec<Entry>,
+    pub removed: Vec<Entry>,
+    pub changed: Vec<(Entry, Vec<Change>)>,
+    pub same: usize,
+    /// The audits cover different addresses, so most devices will differ.
+    pub other_network: bool,
+}
+
+pub fn compare(old: &Audit, new: &Audit) -> Comparison {
+    let (before, after) = (old.devices(), new.devices());
+    let pairs = pair(&before, &after);
+    let mut result = Comparison { other_network: range(old) != range(new), ..Default::default() };
+    for (i, device) in before.iter().enumerate() {
+        if !pairs.iter().any(|p| p.0 == i) {
+            result.removed.push(entry(device, old));
+        }
+    }
+    for (i, device) in after.iter().enumerate() {
+        match pairs.iter().find(|p| p.1 == i) {
+            None => result.added.push(entry(device, new)),
+            Some((earlier, _)) => match changes(&before[*earlier], device) {
+                list if list.is_empty() => result.same += 1,
+                list => result.changed.push((entry(device, new), list)),
+            },
+        }
+    }
+    result.added.sort_by_key(|e| e.ip);
+    result.removed.sort_by_key(|e| e.ip);
+    result.changed.sort_by_key(|(e, _)| e.ip);
+    result
+}
+
+/// The addresses of an audit, without the name of the network adapter.
+fn range(audit: &Audit) -> &str {
+    audit.network.rsplit('·').next().unwrap_or_default().trim()
+}
+
+fn entry(device: &Device, audit: &Audit) -> Entry {
+    let note = audit.annotations.get(&device.ip);
+    Entry { ip: device.ip, name: display_name(device, note).to_owned(), kind: device.report.kind }
+}
+
+/// The name to show for a device: the user's own, if there is one.
+pub fn display_name<'a>(device: &'a Device, note: Option<&'a Annotation>) -> &'a str {
+    note.map(|n| n.name.trim()).filter(|n| !n.is_empty()).unwrap_or(&device.report.name)
+}
+
+/// Finds the same device in both lists, as positions in them.
+fn pair(before: &[Device], after: &[Device]) -> Vec<(usize, usize)> {
+    let ids = |list: &[Device]| list.iter().map(|d| Identity::of(&d.evidence)).collect::<Vec<_>>();
+    let (old_ids, new_ids) = (ids(before), ids(after));
+    let count = |list: &[Option<Identity>], id| list.iter().filter(|i| **i == id).count();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (j, id) in new_ids.iter().enumerate().filter(|(_, id)| id.is_some()) {
+        // Several addresses can belong to one network card. Then the address decides.
+        let shared = count(&old_ids, *id) > 1 || count(&new_ids, *id) > 1;
+        let found =
+            (0..before.len()).find(|&i| old_ids[i] == *id && (!shared || before[i].ip == after[j].ip));
+        pairs.extend(found.map(|i| (i, j)));
+    }
+    // Without a MAC address on one side, the IP address is the best clue there is.
+    for (j, device) in after.iter().enumerate() {
+        let Some(i) = before.iter().position(|d| d.ip == device.ip) else { continue };
+        let (a, b) = (before[i].evidence.mac, device.evidence.mac);
+        let may_match = a.is_none() || b.is_none() || a == b;
+        if may_match && !pairs.iter().any(|p| p.0 == i || p.1 == j) {
+            pairs.push((i, j));
+        }
+    }
+    pairs
+}
+
+fn changes(old: &Device, new: &Device) -> Vec<Change> {
+    let mut list = Vec::new();
+    let mut add = |text: String, alert| list.push(Change { text, alert });
+    let (a, b) = (&old.evidence, &new.evidence);
+    let checked = !a.unfinished && !b.unfinished;
+    if checked {
+        let (then, now) = (security(old), security(new));
+        now.iter().filter(|w| !then.contains(w)).for_each(|w| add(format!("New: {w}"), true));
+        then.iter().filter(|w| !now.contains(w)).for_each(|w| add(format!("No longer: {w}"), false));
+    }
+    if old.ip != new.ip {
+        add(format!("Its address is now {} (was {})", new.ip, old.ip), false);
+    }
+    if !checked {
+        add("One of the scans did not finish checking it, so its ports are not compared".into(), false);
+        return list;
+    }
+    if old.report.kind != new.report.kind {
+        add(format!("Category: {} (was {})", new.report.kind.label(), old.report.kind.label()), false);
+    }
+    // A deeper scan looks at more ports. Only those that both scans asked can be compared.
+    let comparable = |n: u16| (a.deep && b.deep) || nmap::is_usual_port(n);
+    for port in b.ports.iter().filter(|p| comparable(p.number)) {
+        let label = |p: &crate::model::Port| {
+            let name = if p.describe().is_empty() { p.service.clone() } else { p.describe() };
+            if name.is_empty() { String::new() } else { format!(" ({name})") }
+        };
+        match a.port(port.number) {
+            None => add(format!("Port {} opened{}", port.number, label(port)), false),
+            Some(p) if !p.describe().is_empty() && !port.describe().is_empty() => {
+                if p.describe() != port.describe() {
+                    let text = format!("Port {}: {} (was {})", port.number, port.describe(), p.describe());
+                    add(text, false);
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    for port in a.ports.iter().filter(|p| comparable(p.number) && !b.has_port(p.number)) {
+        add(format!("Port {} closed", port.number), false);
+    }
+    list
+}
+
+/// Warnings about security. Ink levels change all the time and say nothing here.
+fn security(device: &Device) -> Vec<&str> {
+    let is_ink = |e: &Evidence, w: &str| {
+        e.printer.iter().flat_map(|p| &p.supplies).any(|s| !s.name.is_empty() && w.starts_with(&s.name))
+    };
+    device.report.warnings.iter().map(String::as_str).filter(|w| !is_ink(&device.evidence, w)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Port, Stage};
+
+    fn port(number: u16, product: &str) -> Port {
+        Port { number, service: "x".into(), product: product.into(), confirmed: true, ..Default::default() }
+    }
+
+    fn device(host: u8, mac: Option<u8>, ports: Vec<Port>) -> Device {
+        let mac = mac.map(|m| [0x00, 0x00, 0x5E, 0x00, 0x53, m]);
+        Device::new([192, 0, 2, host].into(), Evidence { mac, ports, ..Default::default() }, Stage::Done)
+    }
+
+    fn audit(devices: &[Device]) -> Audit {
+        let mut audit = Audit::new("Wi-Fi  ·  192.0.2.0/24".into());
+        audit.set_devices(devices);
+        audit
+    }
+
+    fn texts(c: &Comparison) -> Vec<&str> {
+        c.changed.iter().flat_map(|(_, l)| l.iter().map(|c| c.text.as_str())).collect()
+    }
+
+    #[test]
+    fn finds_new_missing_and_changed_devices() {
+        let old = audit(&[
+            device(5, Some(1), vec![port(22, "OpenSSH 8")]),
+            device(6, Some(2), vec![]),
+            device(7, Some(3), vec![port(80, "")]),
+        ]);
+        let new = audit(&[
+            device(9, Some(1), vec![port(22, "OpenSSH 9"), port(23, "")]),
+            device(6, Some(4), vec![]),
+            device(7, Some(3), vec![port(80, "")]),
+        ]);
+        let c = compare(&old, &new);
+        // Another device took over address 6.
+        assert_eq!((c.added.len(), c.removed.len(), c.same), (1, 1, 1));
+        assert_eq!(c.changed.len(), 1);
+        assert!(c.changed[0].1[0].alert && c.changed[0].1[0].text.starts_with("New: Telnet is on"));
+        assert_eq!(
+            texts(&c)[1..],
+            [
+                "Its address is now 192.0.2.9 (was 192.0.2.5)",
+                "Port 22: OpenSSH 9 (was OpenSSH 8)",
+                "Port 23 opened (x)"
+            ]
+        );
+        assert!(!c.other_network);
+    }
+
+    #[test]
+    fn devices_without_a_mac_are_matched_by_address() {
+        let c = compare(&audit(&[device(5, None, vec![])]), &audit(&[device(5, Some(1), vec![])]));
+        assert_eq!((c.added.len(), c.removed.len(), c.same), (0, 0, 1));
+    }
+
+    #[test]
+    fn a_shared_network_card_does_not_mix_up_devices() {
+        let two = [device(5, Some(1), vec![]), device(6, Some(1), vec![port(80, "")])];
+        let c = compare(&audit(&two), &audit(&[two[1].clone(), two[0].clone()]));
+        assert_eq!((c.same, c.changed.len()), (2, 0));
+        let c = compare(&audit(&two), &audit(&two[1..]));
+        assert_eq!((c.removed.len(), c.same), (1, 1));
+    }
+
+    #[test]
+    fn a_deeper_or_interrupted_scan_is_not_a_change() {
+        let plain = device(5, Some(1), vec![port(80, "")]);
+        let mut deep = device(5, Some(1), vec![port(80, ""), port(1234, "")]);
+        deep.evidence.deep = true;
+        assert_eq!(
+            compare(&audit(std::slice::from_ref(&plain)), &audit(std::slice::from_ref(&deep))).same,
+            1
+        );
+        assert_eq!(compare(&audit(&[deep]), &audit(std::slice::from_ref(&plain))).same, 1);
+        let mut stopped = device(5, Some(1), vec![]);
+        stopped.evidence.unfinished = true;
+        let c = compare(&audit(&[plain]), &audit(&[stopped]));
+        assert!(texts(&c)[0].contains("did not finish") && texts(&c).len() == 1);
+    }
+}

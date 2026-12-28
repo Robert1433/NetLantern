@@ -181,6 +181,10 @@ pub struct Evidence {
     pub mdns_host: String,
     pub is_self: bool,
     pub is_gateway: bool,
+    /// The scan ended before the ports of this device were checked.
+    pub unfinished: bool,
+    /// More than the usual ports were checked.
+    pub deep: bool,
     pub ports: Vec<Port>,
     pub host_scripts: Vec<(String, String)>,
     pub os_guess: String,

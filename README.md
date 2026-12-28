@@ -46,6 +46,7 @@ A home network usually takes less than a minute. Phones that are asleep may appe
 - **Category.** NetLantern shows why it put a device in a category. If it is wrong, pick the right one from the list. The actions change to match.
 - **Audit name.** Select **Save this audit**, or just write a note, and the scan is saved. Change its name above the device list.
 - **Saved audits.** Open, rename or delete earlier audits. Changes are saved as you type.
+- **Compare.** Select **Compare** next to a saved audit to see what changed since an earlier one: new and missing devices, opened and closed ports, new versions and new security problems.
 
 Each scan is a separate audit. When a new scan finds a device that you already have notes for, NetLantern copies the latest notes, category and logins to it and shows which audit they come from. Earlier audits stay as they were. The new audit is saved once you change something or select **Save this audit**.
 

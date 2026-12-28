@@ -3,6 +3,7 @@
 
 mod actions;
 mod classify;
+mod compare;
 mod demo;
 mod history;
 mod model;
@@ -36,6 +37,7 @@ fn main() {
             "--demo" => options.demo = true,
             "--light" => options.light = true,
             "--history" => options.history = true,
+            "--compare" => options.compare = true,
             "--select" => options.select = args.next().and_then(|n| n.parse().ok()),
             "--screenshot" => options.screenshot = args.next().map(Into::into),
             _ => eprintln!("Unknown option {arg}"),

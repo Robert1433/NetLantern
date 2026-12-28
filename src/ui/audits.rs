@@ -31,6 +31,7 @@ enum Request {
     Open(String),
     Rename(String, String),
     Delete(String),
+    Compare(String),
 }
 
 impl App {
@@ -246,9 +247,10 @@ impl App {
                     let text = "Nothing saved yet. Scan a network, then select Save this audit or add a note to a device.";
                     ui.add(Label::new(RichText::new(text).color(p.muted)).wrap());
                 }
+                let can = Can { open: self.scan.is_none(), compare: self.history.len() > 1 };
                 for audit in &self.history {
                     let open = self.audit.id == audit.id;
-                    if let Some(r) = history_row(ui, p, audit, open, self.scan.is_none(), &mut self.editing) {
+                    if let Some(r) = history_row(ui, p, audit, open, can, &mut self.editing) {
                         request = Some(r);
                     }
                 }
@@ -267,6 +269,7 @@ impl App {
             Some(Request::Open(id)) => self.open_audit(&id),
             Some(Request::Rename(id, name)) => self.rename_audit(&id, name),
             Some(Request::Delete(id)) => self.delete_audit(&id),
+            Some(Request::Compare(id)) => self.compare_audit(&id),
             None => {}
         }
     }
@@ -333,7 +336,7 @@ impl App {
 
 const LABEL_WIDTH: f32 = 96.0;
 
-fn name_for_screen_readers(response: &egui::Response, name: &str) {
+pub(super) fn name_for_screen_readers(response: &egui::Response, name: &str) {
     response.ctx.accesskit_node_builder(response.id, |node| node.set_label(name));
 }
 
@@ -392,12 +395,18 @@ fn explain(device: &Device, chosen: Option<Kind>) -> String {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Can {
+    open: bool,
+    compare: bool,
+}
+
 fn history_row(
     ui: &mut Ui,
     p: Palette,
     audit: &Summary,
     current: bool,
-    can_open: bool,
+    can: Can,
     editing: &mut Editing,
 ) -> Option<Request> {
     let mut request = None;
@@ -439,7 +448,7 @@ fn history_row(
             return;
         }
         ui.horizontal(|ui| {
-            let width = (ui.available_width() - 270.0).max(160.0);
+            let width = (ui.available_width() - if can.compare { 365.0 } else { 270.0 }).max(160.0);
             ui.allocate_ui_with_layout(vec2(width, 40.0), Layout::top_down(Align::Min), |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 1.0;
@@ -466,8 +475,13 @@ fn history_row(
                 if ui.button("Rename").clicked() {
                     editing.renaming = Some((audit.id.clone(), audit.title.clone()));
                 }
+                if can.compare
+                    && ui.button("Compare").on_hover_text("See what changed since an earlier audit").clicked()
+                {
+                    request = Some(Request::Compare(audit.id.clone()));
+                }
                 let open = ui
-                    .add_enabled(can_open, Button::new("Open"))
+                    .add_enabled(can.open, Button::new("Open"))
                     .on_disabled_hover_text("Wait for the scan to finish, or stop it.");
                 if open.clicked() {
                     request = Some(Request::Open(audit.id.clone()));
@@ -476,9 +490,4 @@ fn history_row(
         });
     });
     request
-}
-
-/// The name to show for a device: the user's own, if there is one.
-pub fn display_name<'a>(device: &'a Device, note: Option<&'a Annotation>) -> &'a str {
-    note.map(|n| n.name.trim()).filter(|n| !n.is_empty()).unwrap_or(&device.report.name)
 }

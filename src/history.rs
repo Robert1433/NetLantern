@@ -117,15 +117,15 @@ impl Audit {
 
 /// What tells a device apart from all others, on any network. An IP address does
 /// not: many networks use the same ones.
-#[derive(Clone, Copy, PartialEq)]
-enum Identity {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Identity {
     /// This PC. Audits can only be opened on the PC that saved them.
     ThisPc,
     Mac(Mac),
 }
 
 impl Identity {
-    fn of(evidence: &Evidence) -> Option<Self> {
+    pub fn of(evidence: &Evidence) -> Option<Self> {
         if evidence.is_self {
             return Some(Self::ThisPc);
         }

@@ -90,7 +90,10 @@ pub fn deep(device: &Device, nmap: Nmap, notify: Notify) -> Scan {
     start(notify, move |reporter, cancel| {
         reporter.send(Event::Updated(Device::new(ip, evidence.clone(), Stage::Scanning)));
         match nmap.deep_scan(ip, cancel) {
-            Ok(result) => merge_scan(&mut evidence, result),
+            Ok(result) => {
+                evidence.deep |= !result.unfinished;
+                merge_scan(&mut evidence, result);
+            }
             Err(e) => reporter.send(Event::Problem(format!("Deep scan of {ip}: {e}"))),
         }
         reporter.send(Event::Updated(Device::new(ip, evidence, Stage::Done)));
@@ -140,6 +143,7 @@ fn discover(
     own.is_self = true;
     own.netbios_name = os::host_name();
     for (ip, evidence) in &mut found {
+        evidence.unfinished = true;
         evidence.is_gateway = network.gateway == Some(*ip);
         if let (Some(mac), Some(nmap)) = (evidence.mac, nmap) {
             evidence.vendor = nmap.vendor(&mac).unwrap_or_default().to_owned();
@@ -165,7 +169,7 @@ fn identify_all(
         scope.spawn(|| {
             for (ip, mac) in os::arp_sweep(network.ip, &missing, cancel) {
                 let vendor = nmap.and_then(|n| n.vendor(&mac)).unwrap_or_default().to_owned();
-                let evidence = Evidence { mac: Some(mac), vendor, ..Default::default() };
+                let evidence = Evidence { mac: Some(mac), vendor, unfinished: true, ..Default::default() };
                 reporter.send(Event::Updated(Device::new(ip, evidence.clone(), Stage::Waiting)));
                 queue.lock().unwrap().push((ip, evidence));
             }
@@ -230,6 +234,7 @@ fn confirm_web_pages(ip: Ipv4Addr, evidence: &mut Evidence) {
 
 /// Adds new scan results without losing what earlier steps found.
 fn merge_scan(evidence: &mut Evidence, scan: Evidence) {
+    evidence.unfinished = scan.unfinished;
     for port in scan.ports {
         match evidence.ports.iter_mut().find(|p| p.number == port.number) {
             Some(known) => {

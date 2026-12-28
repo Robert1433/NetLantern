@@ -374,6 +374,11 @@ impl Store {
         (audits.into_iter().map(summary).collect(), unreadable)
     }
 
+    /// Shows every readable audit to `see`.
+    pub fn for_each(&self, see: impl FnMut(&Audit)) {
+        self.load_all().0.iter().for_each(see);
+    }
+
     pub fn memory(&self) -> Memory {
         let mut memory = Vec::new();
         for audit in self.load_all().0 {

@@ -8,6 +8,7 @@ use std::io::{Cursor, Read};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -71,6 +72,9 @@ pub struct Nmap {
 impl Nmap {
     /// Unpacks Nmap into the user's own data folder and checks that it starts.
     pub fn prepare() -> Result<Self, String> {
+        // A scan and the watcher may both be the first.
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _guard = ONE_AT_A_TIME.lock();
         let dir = os::data_dir().join(format!("nmap-{VERSION}"));
         unpack(&dir).map_err(|e| format!("Could not unpack Nmap to {}: {e}", dir.display()))?;
 

@@ -260,6 +260,19 @@ pub fn local_time(seconds: u64) -> String {
 
 // ---- Starting programs ----
 
+/// Without `notify-send` the alert is only in the window.
+pub fn notify(title: &str, text: &str) {
+    // The text has names from the network, and some desktops read it as markup.
+    let text = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let started = background(Path::new("notify-send"))
+        .args(["--app-name=NetLantern", "--", title, &text])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = started;
+}
+
 pub fn open_url(url: &str) -> Result<(), String> {
     start(&[("xdg-open", &[url])], "Install xdg-utils to open links.")
 }

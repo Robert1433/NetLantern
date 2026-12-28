@@ -67,6 +67,16 @@ fn start(notify: Notify, work: impl FnOnce(&Reporter, &AtomicBool) + Send + 'sta
     Scan { events, cancel }
 }
 
+/// Only finds the devices, without asking them what they are. Also returns what went
+/// wrong, because some ways of finding devices can still work then.
+pub fn look(network: &Network, nmap: Option<&Nmap>, cancel: &AtomicBool) -> (Vec<Device>, Option<String>) {
+    let (sender, events) = channel();
+    let reporter = Reporter { sender, notify: Arc::new(|| {}) };
+    let found = discover(network, nmap, &reporter, cancel);
+    let problem = events.try_iter().find_map(|e| if let Event::Problem(p) = e { Some(p) } else { None });
+    (found.into_iter().map(|(ip, e)| Device::new(ip, e, Stage::Waiting)).collect(), problem)
+}
+
 /// Scans whole networks, one after another. `nmap` is prepared first when it is not
 /// ready yet.
 pub fn networks(networks: Vec<Network>, nmap: Option<Nmap>, notify: Notify) -> Scan {

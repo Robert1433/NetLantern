@@ -44,6 +44,15 @@ A home network usually takes less than a minute. Phones that are asleep may appe
 
 Many switches, printers and UPSes tell more to those who know their SNMP access code, also called "community". Open **Read more over SNMP** at the bottom of a device's page, type the code and select **Read**. NetLantern never tries codes on its own. The code is saved with your notes, but the next audit does not use it until you select **Read** again. NetLantern reads SNMP versions 1 and 2c, which send the code unencrypted; version 3 is not supported.
 
+### Watch for unknown devices
+
+Select **Watch** at the top to check the chosen networks every 5, 15, 30 or 60 minutes. You get a notification when a device appears that is in no saved audit of that network. If there is no audit yet, the first check only learns which devices are there.
+
+- It works only while NetLantern is open. A minimised window is enough.
+- A laptop that moves to another network checks nothing there.
+- A phone that changes its private address appears as new. Behind a router, a device appears as new when it gets another IP address.
+- On Linux, the notification needs `notify-send` (package `libnotify-bin`). The alert in the window works without it.
+
 ### Several networks
 
 Open the list of networks at the top to choose what one scan covers. You can tick more than one connection, and add ranges behind a router, such as another VLAN: type for example `10.0.20.0/24`. A range can have up to 1024 addresses and has to be private. Two networks that use the same addresses need separate audits.

@@ -15,6 +15,7 @@ mod probe;
 mod report;
 mod scan;
 mod ui;
+mod watch;
 
 use eframe::egui;
 

@@ -37,7 +37,11 @@ impl App {
         let chosen = self.chosen_networks();
         let title = match chosen.len() {
             0 => "Choose a network".to_owned(),
-            1 => label(&chosen),
+            // Some adapters have long names, and the top bar is short.
+            1 => match label(&chosen) {
+                long if long.chars().count() > 36 => chosen[0].cidr(),
+                label => label,
+            },
             n => format!("{n} networks"),
         };
         ui.add_enabled_ui(self.scan.is_none(), |ui| {

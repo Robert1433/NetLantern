@@ -10,6 +10,7 @@ mod networks;
 mod report;
 mod snmp;
 pub mod theme;
+mod watch;
 
 use crate::actions;
 use crate::history::{Audit, Memory, Status, Store, Summary};
@@ -78,6 +79,7 @@ pub struct App {
     /// The range being typed, and what is wrong with the choice of networks.
     new_range: String,
     range_problem: Option<String>,
+    watching: watch::Watching,
     nmap: Option<Nmap>,
     scan: Option<Scan>,
     deep: Option<(Ipv4Addr, Scan)>,
@@ -126,6 +128,7 @@ impl App {
             networks: networks::choices(if options.demo { vec![demo_network()] } else { os::networks() }),
             new_range: String::new(),
             range_problem: None,
+            watching: watch::Watching::default(),
             nmap: None,
             scan: None,
             deep: None,
@@ -279,6 +282,7 @@ impl App {
                 ui.label(RichText::new("NetLantern").font(theme::strong(20.0)).color(p.text));
                 ui.add_space(16.0);
                 self.network_picker(ui);
+                self.watch_button(ui);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let dark = ui.visuals().dark_mode;
                     let (glyph, hint) =
@@ -444,6 +448,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.receive();
         self.receive_file();
+        self.receive_checks(ctx);
         // Scan results arrive without the user's categories, and notes can change them.
         self.audit.apply_kinds(&mut self.devices);
         self.save_when_due(ctx);

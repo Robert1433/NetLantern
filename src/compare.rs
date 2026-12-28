@@ -56,7 +56,7 @@ pub fn compare(old: &Audit, new: &Audit) -> Comparison {
 }
 
 /// The ranges of an audit, without the name of the network adapter.
-fn ranges(audit: &Audit) -> BTreeSet<&str> {
+pub fn ranges(audit: &Audit) -> BTreeSet<&str> {
     audit.network.rsplit('·').next().unwrap_or_default().split(',').map(str::trim).collect()
 }
 

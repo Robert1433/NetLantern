@@ -26,10 +26,16 @@ use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows_sys::Win32::UI::Shell::{
+    NIF_ICON, NIF_INFO, NIF_TIP, NIIF_WARNING, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    ShellExecuteW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DestroyWindow, DispatchMessageW, LoadIconW, MSG, PM_REMOVE, PeekMessageW, SW_SHOWNORMAL,
+};
 
 const IF_TYPE_LOOPBACK: u32 = 24;
 const OPER_STATUS_UP: i32 = 1;
@@ -205,6 +211,62 @@ pub fn tie_to_app(process: &Child) {
     }
 }
 
+/// Shows a notification. Windows wants an icon next to the clock for it, which goes
+/// away after a while.
+pub fn notify(title: &str, text: &str) {
+    const SECONDS: u64 = 20;
+    fn fill<const N: usize>(text: &str) -> [u16; N] {
+        let mut out = [0; N];
+        // The last one stays zero. Half a character at the end is not shown.
+        out.iter_mut().zip(text.encode_utf16().take(N - 1)).for_each(|(o, c)| *o = c);
+        out
+    }
+    let (title, text) = (fill(title), fill(text));
+    std::thread::spawn(move || unsafe {
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let module = GetModuleHandleW(std::ptr::null());
+        let window = CreateWindowExW(
+            0,
+            class.as_ptr(),
+            std::ptr::null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            module,
+            std::ptr::null(),
+        );
+        if window.is_null() {
+            return;
+        }
+        let mut data: NOTIFYICONDATAW = std::mem::zeroed();
+        data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        data.hWnd = window;
+        data.uFlags = NIF_ICON | NIF_INFO | NIF_TIP;
+        // The icon that the build puts in the program.
+        data.hIcon = LoadIconW(module, std::ptr::without_provenance(1));
+        data.szTip = fill("NetLantern");
+        data.szInfoTitle = title;
+        data.szInfo = text;
+        data.dwInfoFlags = NIIF_WARNING;
+        if Shell_NotifyIconW(NIM_ADD, &data) != 0 {
+            let started = std::time::Instant::now();
+            while started.elapsed().as_secs() < SECONDS {
+                let mut message: MSG = std::mem::zeroed();
+                while PeekMessageW(&mut message, window, 0, 0, PM_REMOVE) != 0 {
+                    DispatchMessageW(&message);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Shell_NotifyIconW(NIM_DELETE, &data);
+        }
+        DestroyWindow(window);
+    });
+}
+
 pub fn open_url(url: &str) -> Result<(), String> {
     open(url, "")
 }
@@ -317,6 +379,12 @@ pub fn networks() -> Vec<Network> {
                 gateway = ipv4(&(*g).Address);
                 g = (*g).Next;
             }
+            let mut dns = Vec::new();
+            let mut d = a.FirstDnsServerAddress;
+            while !d.is_null() {
+                dns.extend(ipv4(&(*d).Address));
+                d = (*d).Next;
+            }
             let mut u = a.FirstUnicastAddress;
             while !u.is_null() {
                 let prefix = (*u).OnLinkPrefixLength;
@@ -327,7 +395,14 @@ pub fn networks() -> Vec<Network> {
                 {
                     found.push((
                         a.Ipv4Metric,
-                        Network { adapter: from_wide(a.FriendlyName), ip, prefix, gateway },
+                        Network {
+                            adapter: from_wide(a.FriendlyName),
+                            ip,
+                            prefix,
+                            gateway,
+                            dns: dns.clone(),
+                            routed: false,
+                        },
                     ));
                 }
                 u = (*u).Next;

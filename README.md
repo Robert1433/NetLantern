@@ -15,12 +15,14 @@ For each device, NetLantern answers "Can I control it remotely?" and lists what 
 | Printer | Model, status, ink or toner levels, loaded paper, how to add it to your computer, its web page |
 | TV or streaming player | Whether you can control it, which phone app to use, casting, AirPlay, switching it on |
 | Computer | Whether Remote Desktop, VNC, SSH or shared folders are available |
-| Router | Its settings page |
+| Router, firewall, switch or access point | Its settings page and, over SNMP, which ports are in use |
+| UPS | Its settings page and, over SNMP, battery charge, remaining time, load, and whether it needs a new battery |
+| IP phone | Its settings page |
 | Camera | Its web page and the address of its video stream |
 | Server or NAS | Web page, SSH and shared folders |
 | Smart home device | Its web page, and whether it supports HomeKit or Matter |
 
-It also points out things worth checking, such as Telnet, old file sharing versions, or VNC without a password.
+It also points out things worth checking, such as Telnet, VNC without a password, expired or weak certificates, old encryption (SSLv2, SSHv1), old or unsigned file sharing, and databases that are open to the network.
 
 ![A TV in NetLantern, in the light theme](docs/tv.png)
 
@@ -38,14 +40,36 @@ It also points out things worth checking, such as Telnet, old file sharing versi
 
 A home network usually takes less than a minute. Phones that are asleep may appear only after another scan. **Scan deeper** checks the 1000 most common ports of one device and takes longer.
 
+### More details over SNMP
+
+Many switches, printers and UPSes tell more to those who know their SNMP access code, also called "community". Open **Read more over SNMP** at the bottom of a device's page, type the code and select **Read**. NetLantern never tries codes on its own. The code is saved with your notes, but the next audit does not use it until you select **Read** again. NetLantern reads SNMP versions 1 and 2c, which send the code unencrypted; version 3 is not supported.
+
+### Watch for unknown devices
+
+Select **Watch** at the top to check the chosen networks every 5, 15, 30 or 60 minutes. You get a notification when a device appears that is in no saved audit of that network. If there is no audit yet, the first check only learns which devices are there.
+
+- It works only while NetLantern is open. A minimised window is enough.
+- A laptop that moves to another network checks nothing there.
+- A phone that changes its private address appears as new. Behind a router, a device appears as new when it gets another IP address.
+- On Linux, the notification needs `notify-send` (package `libnotify-bin`). The alert in the window works without it.
+
+### Several networks
+
+Open the list of networks at the top to choose what one scan covers. You can tick more than one connection, and add ranges behind a router, such as another VLAN: type for example `10.0.20.0/24`. A range can have up to 1024 addresses and has to be private. Two networks that use the same addresses need separate audits.
+
+Behind a router, less is visible: MAC addresses and the names that devices announce stay in their own network, and a device whose firewall answers nothing is not found.
+
 ## Keep an audit
 
 ![Notes and a login for a device](docs/notes.png)
 
 - **Your notes.** Give any device your own name, a description and as many logins as you need.
 - **Category.** NetLantern shows why it put a device in a category. If it is wrong, pick the right one from the list. The actions change to match.
+- **Status.** Mark each device as checked, with a problem, or solved, and show only the ones that are left. A new audit starts from zero, but a problem stays marked until you solve it.
 - **Audit name.** Select **Save this audit**, or just write a note, and the scan is saved. Change its name above the device list.
 - **Saved audits.** Open, rename or delete earlier audits. Changes are saved as you type.
+- **Report.** Select **Report** next to a saved audit to get a PDF or an Excel workbook you can hand over. It lists what needs attention and every device with its details. Usernames and passwords are left out unless you ask for them, because the file is not encrypted.
+- **Compare.** Select **Compare** next to a saved audit to see what changed since an earlier one: new and missing devices, opened and closed ports, new versions and new security problems.
 
 Each scan is a separate audit. When a new scan finds a device that you already have notes for, NetLantern copies the latest notes, category and logins to it and shows which audit they come from. Earlier audits stay as they were. The new audit is saved once you change something or select **Save this audit**.
 
@@ -62,10 +86,14 @@ Audits are encrypted. Only your user account on this PC can open them:
 
 This also means:
 
-- Copying the files to another PC does not work as a backup, and an audit made on Windows cannot be opened on Linux. Audits are also lost if you reinstall the system or delete the keyring, and can be lost if an administrator resets your Windows password.
+- Copying the files to another PC does not work, and audits are lost if you reinstall the system or delete the keyring. They can also be lost if an administrator resets your Windows password. Make a backup, as described below.
 - Any program running under your account could read them, and so can anyone who uses your unlocked PC. Keep important passwords in a password manager as well.
 
 A copied password stays out of the Windows clipboard history and of clipboard sync. On Linux, NetLantern asks clipboard managers not to keep it, but not all of them listen. It remains on the clipboard until you copy something else.
+
+### Backup
+
+Under **Saved audits**, select **Make a backup**. All audits go into one file, with notes and passwords, locked with a password that you choose (Argon2id and XChaCha20-Poly1305). **Restore a backup** opens it on any PC with NetLantern, Windows or Linux. Restoring never overwrites an audit: it skips what is already there and keeps both versions of an audit that has changed. Without its password, nobody can open the backup, so keep the password somewhere safe.
 
 ## Permission
 
@@ -93,7 +121,7 @@ Linux inside Windows (WSL) normally has its own virtual network, so a scan there
 
 ## Privacy
 
-NetLantern has no telemetry, no account and no server. It talks only to devices on your own network. Results disappear when you close the app, unless you save the audit or write a note. The only files it writes are the unpacked copy of Nmap and your encrypted audits, both in the folder shown above.
+NetLantern has no telemetry, no account and no server. It talks only to devices in the networks you choose. To learn their names, it asks a name server (DNS) only if that server has a private address, such as the one of a company; that server or your router may pass a question on. Versions up to 0.2.0 asked every name server of the PC, so a public one could see which local addresses were in use. Results disappear when you close the app, unless you save the audit or write a note. The only files it writes on its own are the unpacked copy of Nmap and your encrypted audits, both in the folder shown above. Reports and backups go where you save them; reports are not encrypted, backups are.
 
 ## How it works
 
@@ -101,7 +129,7 @@ NetLantern has no telemetry, no account and no server. It talks only to devices 
 2. **Identifying them.** Nmap checks a list of telling ports on each device. NetLantern then asks the device to describe itself, for example over the Internet Printing Protocol or a TV's own information page.
 3. **Explaining them.** Rules in [`src/classify.rs`](src/classify.rs) turn those findings into a category, a list of actions and a list of warnings. Every clue counts towards a category, and the one with the most points wins. With too few clues, the device stays unknown.
 
-NetLantern only reads what devices tell every visitor. It never tries to log in, not even anonymously, and it changes no settings. Logins that you write down are only stored, never used. The bundled Nmap contains only the 21 identification scripts that NetLantern uses, and no password lists. A port scan is still visible to security software, and very old or sensitive equipment can react badly to one.
+NetLantern only reads what devices tell every visitor. It never tries to log in, not even anonymously, and it changes no settings. Logins that you write down are only stored, never used. The one exception is the SNMP access code, which is sent to that device when you select **Read**. The bundled Nmap contains only the 21 identification scripts that NetLantern uses, and no password lists. A port scan is still visible to security software, and very old or sensitive equipment can react badly to one.
 
 ## Build
 
@@ -135,6 +163,6 @@ To try the interface without scanning, run:
 
 ## Licence
 
-NetLantern is distributed under the [Nmap Public Source License](LICENSE), because it includes and runs Nmap. The Linux version also includes the [Inter](https://rsms.me/inter/) font and icons from [Phosphor](https://phosphoricons.com/), whose licences are in [`assets/linux`](assets/linux). See [`third_party/nmap`](third_party/nmap/README.md) for what is bundled and where its source code is.
+NetLantern is distributed under the [Nmap Public Source License](LICENSE), because it includes and runs Nmap. It also includes the [Inter](https://rsms.me/inter/) font ([licence](assets/fonts/Inter-LICENSE.txt)), and the Linux version has icons from [Phosphor](https://phosphoricons.com/) ([licence](assets/linux/Phosphor-LICENSE.txt)). See [`third_party/nmap`](third_party/nmap/README.md) for what is bundled and where its source code is.
 
 NetLantern is an independent project. It is not affiliated with or endorsed by the Nmap Project.

@@ -75,7 +75,7 @@ impl Palette {
 pub mod icon {
     pub const CHECK: &str = "\u{E73E}";
     pub const SETTINGS: &str = "\u{E713}";
-    pub const BLOCKED: &str = "\u{E733}";
+    pub const BLOCKED: &str = "\u{ECE4}";
     pub const WARNING: &str = "\u{E7BA}";
     pub const SUN: &str = "\u{E706}";
     pub const MOON: &str = "\u{E708}";
@@ -96,6 +96,11 @@ pub fn kind_icon(kind: Kind) -> &'static str {
         Kind::Camera => "\u{E714}",
         Kind::Console => "\u{E7FC}",
         Kind::SmartHome => "\u{E80F}",
+        Kind::IpPhone => "\u{E717}",
+        Kind::Ups => "\u{E945}",
+        Kind::Switch => "\u{E8AB}",
+        Kind::AccessPoint => "\u{EC05}",
+        Kind::Firewall => "\u{EA18}",
         Kind::Network => "\u{E968}",
         Kind::Unknown => "\u{E9CE}",
     }
@@ -136,7 +141,8 @@ pub fn install(ctx: &egui::Context) {
             v.weak_text_color = Some(p.muted);
             v.hyperlink_color = p.setup;
             v.selection.bg_fill = p.glow.gamma_multiply(0.35);
-            v.selection.stroke = Stroke::new(1.5, p.glow);
+            // Also the text of a selected button, so it has to be easy to read.
+            v.selection.stroke = Stroke::new(1.5, p.text);
             let radius = CornerRadius::same(8);
             for (w, fill, stroke) in [
                 (&mut v.widgets.noninteractive, p.panel, p.line),
@@ -175,8 +181,8 @@ fn font_files() -> [Option<FontData>; 3] {
 fn font_files() -> [Option<FontData>; 3] {
     let own = |bytes| Some(FontData::from_static(bytes));
     [
-        own(include_bytes!("../../assets/linux/Inter-Regular.ttf")),
-        own(include_bytes!("../../assets/linux/Inter-SemiBold.ttf")),
+        own(include_bytes!("../../assets/fonts/Inter-Regular.ttf")),
+        own(include_bytes!("../../assets/fonts/Inter-SemiBold.ttf")),
         own(include_bytes!("../../assets/linux/icons.ttf")),
     ]
 }

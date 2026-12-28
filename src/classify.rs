@@ -2,6 +2,7 @@
 //! what can be done with it, and what deserves attention.
 
 use crate::model::*;
+use crate::os;
 use std::net::Ipv4Addr;
 
 /// Advice differs between the systems this app runs on.
@@ -34,10 +35,13 @@ impl Votes {
         self.0.push((kind, points, reason.into()));
     }
 
+    fn total(&self, kind: Kind) -> i32 {
+        self.0.iter().filter(|v| v.0 == kind).map(|v| v.1).sum()
+    }
+
     fn winner(self) -> (Kind, Vec<String>) {
-        let total = |kind: Kind| self.0.iter().filter(|v| v.0 == kind).map(|v| v.1).sum::<i32>();
-        let best = Kind::ALL.into_iter().rev().max_by_key(|k| total(*k)).unwrap_or(Kind::Unknown);
-        if total(best) < 20 {
+        let best = Kind::ALL.into_iter().rev().max_by_key(|k| self.total(*k)).unwrap_or(Kind::Unknown);
+        if self.total(best) < 20 {
             return (Kind::Unknown, Vec::new());
         }
         let mut votes: Vec<_> = self.0.into_iter().filter(|v| v.0 == best).collect();
@@ -68,6 +72,20 @@ fn classify(e: &Evidence) -> (Kind, Vec<String>) {
     if e.printer.is_some() {
         v.add(Kind::Printer, 100, "Answers printer status questions");
     }
+    if let Some(s) = &e.snmp {
+        if s.ups.is_some() {
+            v.add(Kind::Ups, 150, "Tells the state of its battery");
+        }
+        if !s.supplies.is_empty() {
+            v.add(Kind::Printer, 100, "Tells how much ink or toner is left");
+        }
+        if s.ports.len() >= 5 {
+            v.add(Kind::Switch, 60, format!("Has {} network ports", s.ports.len()));
+        }
+        if s.description.contains("Windows") {
+            v.add(Kind::Computer, 40, "Runs Windows");
+        }
+    }
     if let Some(p) = tv_platform(e) {
         let streamer =
             matches!(p, TvPlatform::Chromecast | TvPlatform::Roku | TvPlatform::AppleTv | TvPlatform::FireTv);
@@ -76,6 +94,20 @@ fn classify(e: &Evidence) -> (Kind, Vec<String>) {
     }
     if e.mac.is_some_and(|m| is_random_mac(&m)) && !e.is_self {
         v.add(Kind::Phone, 25, "Uses a private (random) network address, as phones do");
+    }
+    // The exact kind of network equipment, when it is clear, gets the general clues too.
+    // A firewall can also be the gateway of a network.
+    let exact = [Kind::Firewall, Kind::Switch, Kind::AccessPoint]
+        .into_iter()
+        .rev()
+        .max_by_key(|k| v.total(*k))
+        .filter(|k| v.total(*k) >= 35);
+    if let Some(exact) = exact {
+        for vote in &mut v.0 {
+            if vote.0 == Kind::Network || (vote.0 == Kind::Router && exact == Kind::Firewall) {
+                vote.0 = exact;
+            }
+        }
     }
     v.winner()
 }
@@ -109,8 +141,10 @@ fn by_mdns(e: &Evidence, v: &mut Votes) {
 fn by_upnp(e: &Evidence, v: &mut Votes) {
     for u in &e.upnp {
         let t = u.device_type.as_str();
-        if t.contains("InternetGatewayDevice") || t.contains("WLANAccessPoint") {
-            v.add(Kind::Network, 60, "Describes itself as a router or access point");
+        if t.contains("WLANAccessPoint") {
+            v.add(Kind::AccessPoint, 60, "Describes itself as an access point");
+        } else if t.contains("InternetGatewayDevice") {
+            v.add(Kind::Network, 60, "Describes itself as a router");
         } else if t.contains("MediaRenderer") {
             v.add(Kind::Speaker, 10, "Can play media sent over the network");
         } else if t.contains("Printer") {
@@ -146,6 +180,10 @@ fn by_ports(e: &Evidence, v: &mut Votes) {
             8291 | 8728 => (Kind::Network, 70, "Runs MikroTik RouterOS"),
             2049 | 873 => (Kind::Server, 30, "Shares files with Linux and Unix"),
             1883 | 8883 => (Kind::SmartHome, 15, "Speaks MQTT"),
+            // Servers for other phones listen here too, so this alone does not outweigh SSH.
+            5060 => (Kind::IpPhone, 20, "Takes calls over the network (SIP)"),
+            // Often it is a server that watches over a UPS.
+            3493 => (Kind::Ups, 20, "Shares the state of a UPS"),
             22 => (Kind::Server, 20, "Accepts SSH logins"),
             _ => continue,
         };
@@ -156,7 +194,8 @@ fn by_ports(e: &Evidence, v: &mut Votes) {
     }
 }
 
-/// Words in names, makers and models. Each category counts once.
+/// Words in names, makers and models. Each category counts once per rule. A word
+/// that starts with `=` has to stand alone: "ups" is also a part of "groups".
 fn by_words(e: &Evidence, v: &mut Votes) {
     let names = [e.dns_name.as_str(), &e.netbios_name, &e.mdns_host]
         .into_iter()
@@ -167,6 +206,7 @@ fn by_words(e: &Evidence, v: &mut Votes) {
                 .flat_map(|u| [u.friendly_name.clone(), u.model_name.clone(), u.manufacturer.clone()]),
         )
         .chain(e.mdns.iter().filter_map(|s| s.get("md").map(str::to_owned)))
+        .chain(e.snmp.iter().flat_map(|s| [s.name.clone(), s.description.clone()]))
         .chain(e.ports.iter().flat_map(|p| {
             [Some(p.product.as_str()), p.script("http-title")]
                 .into_iter()
@@ -178,6 +218,11 @@ fn by_words(e: &Evidence, v: &mut Votes) {
         .join(" ")
         .to_lowercase();
     let vendor = e.vendor.to_lowercase();
+    let alone: Vec<&str> = names.split(|c: char| !c.is_alphanumeric()).collect();
+    let found = |word: &str| match word.strip_prefix('=') {
+        Some(word) => alone.contains(&word),
+        None => names.contains(word),
+    };
     // (words in names, points), (words in the maker of the network chip, points)
     type Rule = (Kind, &'static [&'static str], i32, &'static [&'static str], i32);
     const RULES: &[Rule] = &[
@@ -323,17 +368,7 @@ fn by_words(e: &Evidence, v: &mut Votes) {
         ),
         (
             Kind::Network,
-            &[
-                "openwrt",
-                "unifi",
-                "access point",
-                "mikrotik",
-                "routeros",
-                "archer",
-                "edgerouter",
-                "repeater",
-                "wi-fi extender",
-            ],
+            &["openwrt", "unifi", "mikrotik", "routeros", "archer", "edgerouter"],
             50,
             &[
                 "ubiquiti",
@@ -344,11 +379,127 @@ fn by_words(e: &Evidence, v: &mut Votes) {
                 "netgear",
                 "aruba",
                 "zyxel",
-                "ruckus",
                 "mikrotik",
+                "juniper",
+                "extreme networks",
             ],
             30,
         ),
+        (
+            Kind::Firewall,
+            &[
+                "firewall",
+                "fortigate",
+                "sonicwall",
+                "watchguard",
+                "firebox",
+                "pfsense",
+                "opnsense",
+                "ipfire",
+                "sophos",
+                "palo alto networks",
+                "pan-os",
+                "check point",
+                "firepower",
+                "zywall",
+            ],
+            60,
+            &[
+                "fortinet",
+                "sonicwall",
+                "watchguard",
+                "palo alto networks",
+                "sophos",
+                "check point",
+                "netgate",
+            ],
+            50,
+        ),
+        (
+            Kind::Switch,
+            &[
+                "managed switch",
+                "smart switch",
+                "gigabit switch",
+                "poe switch",
+                "ethernet switch",
+                "fortiswitch",
+                "procurve",
+                "catalyst",
+                "powerconnect",
+                "jetstream",
+                "prosafe",
+                "=usw",
+                "=gs108e",
+                "=gs308e",
+                "=gs724t",
+                "=sg300",
+                "=sg350",
+            ],
+            60,
+            &[],
+            0,
+        ),
+        // A light switch or a Nintendo Switch has more clues of its own.
+        (Kind::Switch, &["=switch"], 35, &[], 0),
+        (
+            Kind::AccessPoint,
+            &[
+                "access point",
+                "accesspoint",
+                "fortiap",
+                "aironet",
+                "wi-fi extender",
+                "wifi extender",
+                "range extender",
+                "repeater",
+                "=uap",
+                "=eap225",
+                "=eap245",
+                "=eap610",
+                "=eap650",
+            ],
+            60,
+            &["ruckus"],
+            40,
+        ),
+        (Kind::AccessPoint, &["=ap", "=ap1", "=ap2", "=ap3"], 35, &[], 0),
+        (
+            Kind::IpPhone,
+            &[
+                "ip phone",
+                "ip-phone",
+                "voip phone",
+                "deskphone",
+                "yealink",
+                "polycom",
+                "grandstream",
+                "fanvil",
+                "=snom",
+                "=mitel",
+                "=gigaset",
+            ],
+            60,
+            &["yealink", "polycom", "grandstream", "fanvil", "snom", "mitel", "aastra", "avaya", "gigaset"],
+            55,
+        ),
+        (
+            Kind::Ups,
+            &[
+                "=ups",
+                "smart-ups",
+                "back-ups",
+                "uninterruptible",
+                "powerware",
+                "network management card",
+                "powerchute",
+            ],
+            60,
+            &["american power conversion", "cyberpower", "cyber power", "riello", "liebert", "socomec"],
+            55,
+        ),
+        // They also make other electrical equipment.
+        (Kind::Ups, &[], 0, &["eaton", "vertiv", "schneider electric"], 25),
         (
             Kind::Computer,
             &["desktop-", "laptop", "macbook", "imac", "macmini", "thinkpad", "-pc"],
@@ -358,7 +509,7 @@ fn by_words(e: &Evidence, v: &mut Votes) {
         ),
     ];
     for (kind, words, points, makers, maker_points) in RULES {
-        if words.iter().any(|w| names.contains(w)) {
+        if words.iter().any(|w| found(w)) {
             v.add(*kind, *points, format!("Its name or model suggests {}", with_article(*kind)));
         }
         if makers.iter().any(|m| vendor.contains(m)) {
@@ -369,12 +520,17 @@ fn by_words(e: &Evidence, v: &mut Votes) {
 
 fn with_article(kind: Kind) -> String {
     let label = lower_label(kind);
-    if kind == Kind::Network { label } else { format!("a {label}") }
+    match kind {
+        Kind::Network => label,
+        Kind::AccessPoint | Kind::IpPhone => format!("an {label}"),
+        _ => format!("a {label}"),
+    }
 }
 
 fn lower_label(kind: Kind) -> String {
     match kind {
-        Kind::Tv => "TV".into(),
+        Kind::Tv | Kind::Ups => kind.label().into(),
+        Kind::IpPhone => "IP phone".into(),
         _ => kind.label().to_lowercase().replace("nas", "NAS"),
     }
 }
@@ -460,6 +616,7 @@ fn name(e: &Evidence, kind: Kind) -> String {
         .chain(e.upnp.iter().map(|u| u.friendly_name.as_str()))
         .chain([
             e.netbios_name.as_str(),
+            e.snmp.as_ref().map_or("", |s| s.name.as_str()),
             rdp_name.as_str(),
             e.mdns_host.as_str(),
             short_dns(&e.dns_name),
@@ -529,6 +686,7 @@ fn model(e: &Evidence) -> String {
             mdns("_airplay._tcp", "model"),
             mdns("_hap._tcp", "md"),
             mdns("_device-info._tcp", "model"),
+            e.snmp.as_ref().and_then(|s| s.ups.as_ref()).map_or("", |u| u.model.as_str()),
         ]),
     )
 }
@@ -746,6 +904,11 @@ fn capabilities(ip: Ipv4Addr, e: &Evidence, kind: Kind, platform: Option<TvPlatf
             Kind::Router | Kind::Network => {
                 "Change network settings, Wi-Fi name and password. Asks for its admin password."
             }
+            Kind::AccessPoint => "Change the Wi-Fi name, password and channel. Asks for its admin password.",
+            Kind::Switch => "See and change its ports and VLANs. Asks for its admin password.",
+            Kind::Firewall => "See and change its rules. Asks for its admin password.",
+            Kind::Ups => "See battery, load and power cuts. Asks for its password.",
+            Kind::IpPhone => "Change the phone's account and buttons. Asks for its admin password.",
             Kind::Printer => "See ink, paper and printer settings.",
             Kind::Camera => "Watch live and change settings. Asks for the camera's password.",
             _ => "Open it in your browser.",
@@ -902,6 +1065,27 @@ fn facts(ip: Ipv4Addr, e: &Evidence) -> Vec<(String, String)> {
         add("Paper loaded", p.paper.join(", "));
         add("Location", p.location.clone());
     }
+    if let Some(s) = &e.snmp {
+        if let Some(u) = &s.ups {
+            let state = if u.on_battery { "Running on battery" } else { "Running on mains power" };
+            add("Power", state.to_owned());
+            add("Battery charge", u.charge.map(|n| format!("{n}%")).unwrap_or_default());
+            add("Battery lasts", u.minutes.map(minutes).unwrap_or_default());
+            add("Load", u.load.map(|n| format!("{n}%")).unwrap_or_default());
+            add("Temperature", u.temperature.map(|n| format!("{n} °C")).unwrap_or_default());
+        }
+        add("Description", s.description.clone());
+        add("Location", s.location.clone());
+        add("Contact", s.contact.clone());
+        add(
+            "Running for",
+            s.uptime.map(|n| minutes(u32::try_from(n / 60).unwrap_or(u32::MAX))).unwrap_or_default(),
+        );
+        if !s.ports.is_empty() {
+            let used = s.ports.iter().filter(|p| p.up).count();
+            add("Network ports", format!("{used} of {} in use", s.ports.len()));
+        }
+    }
     if let Some(tv) = &e.tv {
         add("TV system", tv.os.clone());
     }
@@ -924,6 +1108,16 @@ fn facts(ip: Ipv4Addr, e: &Evidence) -> Vec<(String, String)> {
         }
     }
     facts
+}
+
+fn minutes(n: u32) -> String {
+    let with = |n: u32, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    match n {
+        0..60 => with(n, "minute"),
+        60..1440 if n.is_multiple_of(60) => with(n / 60, "hour"),
+        60..1440 => format!("{}, {}", with(n / 60, "hour"), with(n % 60, "minute")),
+        _ => with(n / 1440, "day"),
+    }
 }
 
 fn windows_version(version: &str) -> String {
@@ -963,20 +1157,219 @@ fn warnings(e: &Evidence) -> Vec<String> {
     if e.has_port(21) {
         w.push("FTP is on. It sends passwords unencrypted.".to_owned());
     }
+    w.extend(encryption_warnings(e, os::now()));
+    w.extend(open_service_warnings(e));
     if !e.is_self && e.has_port(7547) && e.is_gateway {
         w.push("The router's remote management port (TR-069) is open. Providers use it; it should not be reachable from the internet.".to_owned());
     }
-    if let Some(p) = &e.printer {
-        for s in p.supplies.iter().filter(|s| s.percent.is_some_and(|n| n <= 10)) {
-            w.push(format!("{} is low ({}%).", s.name, s.percent.unwrap_or(0)));
+    if let Some(u) = e.snmp.as_ref().and_then(|s| s.ups.as_ref()) {
+        if u.replace {
+            w.push("The UPS asks for a new battery.".to_owned());
+        }
+        if u.low {
+            w.push("The battery of the UPS is almost empty or has a fault.".to_owned());
+        }
+        if u.on_battery {
+            w.push("The UPS was running on battery when it was checked.".to_owned());
         }
     }
+    if e.snmp.as_ref().is_some_and(|s| s.common_code) {
+        w.push("Its SNMP access code is one that everyone tries first. Choose another one, or switch SNMP off if nobody uses it.".to_owned());
+    }
+    for s in e.supplies().iter().filter(|s| s.percent.is_some_and(|n| n <= 10)) {
+        w.push(format!("{} is low ({}%).", s.name, s.percent.unwrap_or(0)));
+    }
     w
+}
+
+/// How long before its end a certificate is worth a warning.
+const CERTIFICATE_NOTICE: u64 = 30 * 24 * 3600;
+
+fn encryption_warnings(e: &Evidence, now: u64) -> Vec<String> {
+    let mut w = Vec::new();
+    // Many devices use one certificate on several ports.
+    let is_tv = tv_platform(e).is_some();
+    let mut expired: Vec<(&str, Vec<u16>)> = Vec::new();
+    let mut weak: Vec<(String, Vec<u16>)> = Vec::new();
+    for p in &e.ports {
+        // TVs and Cast devices talk to their own apps this way. Their certificates are
+        // short-lived or old by design, and nobody can change them.
+        if is_tv || matches!(p.number, 8009 | 1926) {
+            continue;
+        }
+        let Some(text) = p.script("ssl-cert") else { continue };
+        if let Some(end) = field(text, "Not valid after")
+            && seconds(end).is_some_and(|s| s < now + CERTIFICATE_NOTICE)
+        {
+            group(&mut expired, end, p.number);
+        }
+        let bits = field(text, "Public Key bits").and_then(|b| b.parse::<u32>().ok());
+        let rsa = field(text, "Public Key type").is_some_and(|t| t == "rsa");
+        let signature = field(text, "Signature Algorithm").unwrap_or_default().to_lowercase();
+        if let Some(bits) = bits.filter(|b| rsa && *b < 2048) {
+            group(&mut weak, format!("a short {bits}-bit key"), p.number);
+        }
+        // Nobody relies on the signature of a certificate that a device made for itself.
+        let own = field(text, "Issuer") == field(text, "Subject");
+        if let Some(old) = ["md5", "sha1"].into_iter().find(|s| !own && signature.contains(s)) {
+            group(&mut weak, format!("an outdated {} signature", old.to_uppercase()), p.number);
+        }
+    }
+    for (end, ports) in expired {
+        let day = end.split('T').next().unwrap_or(end);
+        let verb = if seconds(end).is_some_and(|s| s < now) { "expired" } else { "expires" };
+        w.push(format!("The security certificate on {} {verb} on {day}.", port_list(&ports)));
+    }
+    for (problem, ports) in weak {
+        w.push(format!("The security certificate on {} has {problem}.", port_list(&ports)));
+    }
+    let with = |id: &str, text: &str| -> Vec<u16> {
+        e.ports.iter().filter(|p| p.script(id).is_some_and(|o| o.contains(text))).map(|p| p.number).collect()
+    };
+    let sslv2 = with("sslv2", "SSLv2 supported");
+    if !sslv2.is_empty() {
+        w.push(format!("SSLv2 is accepted on {}. This old encryption can be broken.", port_list(&sslv2)));
+    }
+    let sshv1 = with("sshv1", "supports SSHv1");
+    if !sshv1.is_empty() {
+        w.push(format!("SSH version 1 is accepted on {}. Allow only version 2.", port_list(&sshv1)));
+    }
+    if e.host_scripts.iter().any(|(id, out)| id == "smb2-security-mode" && out.contains("not required")) {
+        w.push(
+            "File sharing does not insist on signed messages (SMB signing). Companies should require it, because it stops attackers from posing as a user."
+                .to_owned(),
+        );
+    }
+    w
+}
+
+/// Services that rarely should be open to a whole network.
+fn open_service_warnings(e: &Evidence) -> Vec<String> {
+    let mut w = Vec::new();
+    for p in e.ports.iter().filter(|p| p.confirmed) {
+        let database = match (p.service.as_str(), p.number) {
+            ("mysql", _) => "MySQL or MariaDB",
+            ("postgresql", _) => "PostgreSQL",
+            ("ms-sql-s", _) => "Microsoft SQL Server",
+            ("mongodb", _) => "MongoDB",
+            ("redis", _) => "Redis",
+            ("docker", 2375) => {
+                w.push("Docker can be controlled over the network without encryption (port 2375). Anyone who reaches it may take over this computer.".to_owned());
+                continue;
+            }
+            _ => continue,
+        };
+        w.push(format!(
+            "A database ({database}) accepts connections from the network on port {}. Limit it to the computers that need it.",
+            p.number
+        ));
+    }
+    w
+}
+
+/// Finds `name: value` in the output of a script.
+fn field<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    text.lines().find_map(|l| l.trim().strip_prefix(name)?.strip_prefix(':')).map(str::trim)
+}
+
+fn group<K: PartialEq>(list: &mut Vec<(K, Vec<u16>)>, key: K, port: u16) {
+    match list.iter_mut().find(|(k, _)| *k == key) {
+        Some((_, ports)) => ports.push(port),
+        None => list.push((key, vec![port])),
+    }
+}
+
+fn port_list(ports: &[u16]) -> String {
+    let numbers: Vec<String> = ports.iter().map(u16::to_string).collect();
+    format!("{} {}", if ports.len() == 1 { "port" } else { "ports" }, numbers.join(", "))
+}
+
+/// Seconds since 1970 for a UTC time such as `2030-01-31T14:05:00`.
+fn seconds(time: &str) -> Option<u64> {
+    let (date, clock) = time.split_once('T')?;
+    let numbers = |text: &str, by: char| -> Option<[i64; 3]> {
+        text.split(by).map(|n| n.parse().ok()).collect::<Option<Vec<i64>>>()?.try_into().ok()
+    };
+    let ([year, month, day], [h, m, s]) = (numbers(date, '-')?, numbers(clock, ':')?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Counting years from March puts the leap day at the end.
+    let (year, month) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = year * 365 + year.div_euclid(4) - year.div_euclid(100)
+        + year.div_euclid(400)
+        + (month * 153 + 2) / 5
+        + day
+        - 1
+        - 719_468;
+    // Some devices have certificates from before 1970. Those have expired too.
+    Some(u64::try_from(days * 86_400 + h * 3600 + m * 60 + s).unwrap_or(0))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_dates() {
+        assert_eq!(seconds("1970-01-02T00:00:01"), Some(86_401));
+        assert_eq!(seconds("2030-03-17T17:46:40"), Some(1_900_000_000));
+        assert_eq!(seconds("2024-02-29T00:00:00"), Some(1_709_164_800));
+        assert_eq!(seconds("1950-01-01T00:00:00"), Some(0));
+        assert_eq!(seconds("soon"), None);
+        assert_eq!(seconds("2024-13-01T00:00:00"), None);
+    }
+
+    #[test]
+    fn old_encryption_is_reported() {
+        let certificate = |number, end: &str, bits, signature: &str| {
+            let text = format!(
+                "Subject: commonName=x\nIssuer: commonName=ca\nNot valid before: 2020-01-01T00:00:00\nNot valid after:  {end}\nPublic Key type: rsa\nPublic Key bits: {bits}\nSignature Algorithm: {signature}"
+            );
+            Port { scripts: vec![("ssl-cert".into(), text)], ..port(number, "https") }
+        };
+        let (good, soon, past) = ("2031-01-01T00:00:00", "2030-04-01T00:00:00", "2025-02-08T23:59:59");
+        let mut e = Evidence {
+            ports: vec![
+                certificate(443, past, 1024, "sha1WithRSAEncryption"),
+                certificate(8443, past, 2048, "sha256WithRSAEncryption"),
+                certificate(9443, soon, 4096, "sha256WithRSAEncryption"),
+                certificate(9444, good, 2048, "sha256WithRSAEncryption"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            encryption_warnings(&e, 1_900_000_000),
+            [
+                "The security certificate on ports 443, 8443 expired on 2025-02-08.",
+                "The security certificate on port 9443 expires on 2030-04-01.",
+                "The security certificate on port 443 has a short 1024-bit key.",
+                "The security certificate on port 443 has an outdated SHA1 signature.",
+            ]
+        );
+        let made_by_itself = e.ports[0].scripts[0].1.replace("=ca", "=x");
+        e.ports.truncate(1);
+        e.ports[0].scripts[0].1 = made_by_itself;
+        assert_eq!(encryption_warnings(&e, 1_900_000_000).len(), 2);
+        e.ports[0].number = 8009;
+        assert!(encryption_warnings(&e, 1_900_000_000).is_empty());
+        e.ports = vec![port(443, "https"), port(22, "ssh")];
+        e.ports[0].scripts.push(("sslv2".into(), "\n  SSLv2 supported\n  ciphers: none".into()));
+        e.ports[1].scripts.push(("sshv1".into(), "Server supports SSHv1".into()));
+        let signing = |text: &str| vec![("smb2-security-mode".into(), format!("\n  3.1.1: \n    {text}"))];
+        e.host_scripts = signing("Message signing enabled but not required");
+        assert_eq!(encryption_warnings(&e, 0).len(), 3);
+        e.host_scripts = signing("Message signing enabled and required");
+        assert_eq!(encryption_warnings(&e, 0).len(), 2);
+    }
+
+    #[test]
+    fn open_databases_are_reported_when_they_answer() {
+        let mut e = Evidence { ports: vec![port(3306, "mysql"), port(80, "http")], ..Default::default() };
+        assert_eq!(open_service_warnings(&e).len(), 1);
+        e.ports[0].confirmed = false;
+        assert!(open_service_warnings(&e).is_empty());
+    }
 
     const IP: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 20);
 
@@ -1090,6 +1483,42 @@ mod tests {
         assert_eq!(d.report.reasons, reasons);
         d.choose(None);
         assert!(d.report.kind == Kind::Camera && has(&d.report, &stream));
+    }
+
+    #[test]
+    fn business_equipment_has_its_own_categories() {
+        let kind = |name: &str, vendor: &str, gateway: bool| {
+            let e = Evidence {
+                dns_name: name.into(),
+                vendor: vendor.into(),
+                is_gateway: gateway,
+                ports: vec![port(22, "ssh"), port(443, "https")],
+                ..Default::default()
+            };
+            classify(&e).0
+        };
+        for (name, vendor, expected) in [
+            ("apc-ups-1.lan", "", Kind::Ups),
+            ("nmc3", "American Power Conversion", Kind::Ups),
+            ("groups.lan", "", Kind::Server),
+            ("upstairs", "", Kind::Server),
+            ("core-switch", "Cisco Systems", Kind::Switch),
+            ("USW-24-PoE unifi", "Ubiquiti", Kind::Switch),
+            ("nintendo-switch", "Nintendo", Kind::Console),
+            ("light-switch shelly", "Espressif", Kind::SmartHome),
+            ("UAP-AC-Pro unifi", "Ubiquiti", Kind::AccessPoint),
+            ("ap-hall", "Aruba", Kind::AccessPoint),
+            ("something", "Cisco Systems", Kind::Network),
+            ("fw", "Fortinet", Kind::Firewall),
+            ("T46S yealink", "", Kind::IpPhone),
+        ] {
+            assert_eq!(kind(name, vendor, false), expected, "{name}");
+        }
+        assert_eq!(kind("pfsense", "", true), Kind::Firewall);
+        assert_eq!(kind("core-switch", "Cisco Systems", true), Kind::Router);
+        assert_eq!(with_article(Kind::Ups), "a UPS");
+        assert_eq!(with_article(Kind::IpPhone), "an IP phone");
+        assert_eq!(with_article(Kind::Server), "a server or NAS");
     }
 
     #[test]

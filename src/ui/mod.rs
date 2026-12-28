@@ -1,12 +1,19 @@
 //! The window: a list of devices on the left, the selected one on the right.
 
 mod audits;
+mod backup;
+mod compare;
 mod detail;
+mod files;
 mod list;
+mod networks;
+mod report;
+mod snmp;
 pub mod theme;
+mod watch;
 
 use crate::actions;
-use crate::history::{Audit, Memory, Store, Summary};
+use crate::history::{Audit, Memory, Status, Store, Summary};
 use crate::model::{Action, Device, Stage};
 use crate::net::Network;
 use crate::nmap::Nmap;
@@ -29,6 +36,10 @@ pub struct Options {
     pub select: Option<usize>,
     /// Start on the page with saved audits.
     pub history: bool,
+    /// Start on the page that compares two audits.
+    pub compare: bool,
+    /// Start on the page that makes a report.
+    pub report: bool,
     pub screenshot: Option<std::path::PathBuf>,
 }
 
@@ -36,6 +47,8 @@ pub struct Options {
 enum View {
     Devices,
     History,
+    Compare,
+    Report,
 }
 
 pub struct App {
@@ -44,6 +57,12 @@ pub struct App {
     /// The audit on screen. It has no file until it is saved.
     audit: Audit,
     history: Vec<Summary>,
+    comparison: Option<compare::Page>,
+    report: Option<report::Page>,
+    /// The file dialog to open next, and the one that is open.
+    wanted: Option<files::Wanted>,
+    dialog: Option<files::Dialog>,
+    backup: backup::Form,
     /// Notes from saved audits, held only while a scan is running.
     memory: Memory,
     /// The audits that notes in the current scan were copied from.
@@ -56,16 +75,24 @@ pub struct App {
     remove_confirmed: bool,
     /// The devices come from a scan in this session, not from a saved audit.
     live: bool,
-    networks: Vec<Network>,
-    network: usize,
+    networks: Vec<networks::Choice>,
+    /// The range being typed, and what is wrong with the choice of networks.
+    new_range: String,
+    range_problem: Option<String>,
+    watching: watch::Watching,
     nmap: Option<Nmap>,
     scan: Option<Scan>,
     deep: Option<(Ipv4Addr, Scan)>,
+    /// A device being asked over SNMP, and what went wrong the last time.
+    snmp: Option<(Ipv4Addr, Scan)>,
+    snmp_problem: Option<(Ipv4Addr, String)>,
     discovering: bool,
     scanned: bool,
     devices: Vec<Device>,
     selected: Option<Ipv4Addr>,
     search: String,
+    /// Show only the devices with this status.
+    filter: Option<Status>,
     problem: Option<String>,
     toast: Option<(String, Instant)>,
     screenshot: Option<std::path::PathBuf>,
@@ -85,6 +112,11 @@ impl App {
             store: if options.demo { Store::temporary() } else { Store::open() },
             audit: Audit::default(),
             history: Vec::new(),
+            comparison: None,
+            report: None,
+            wanted: None,
+            dialog: None,
+            backup: backup::Form::default(),
             memory: Memory::default(),
             origins: BTreeMap::new(),
             unreadable: 0,
@@ -93,16 +125,21 @@ impl App {
             editing: audits::Editing::default(),
             remove_confirmed: false,
             live: false,
-            networks: if options.demo { vec![demo_network()] } else { os::networks() },
-            network: 0,
+            networks: networks::choices(if options.demo { vec![demo_network()] } else { os::networks() }),
+            new_range: String::new(),
+            range_problem: None,
+            watching: watch::Watching::default(),
             nmap: None,
             scan: None,
             deep: None,
+            snmp: None,
+            snmp_problem: None,
             discovering: false,
             scanned: false,
             devices: Vec::new(),
             selected: None,
             search: String::new(),
+            filter: None,
             problem: None,
             toast: None,
             screenshot: options.screenshot,
@@ -113,36 +150,51 @@ impl App {
         {
             app.devices = crate::demo::devices();
             app.audit = crate::demo::audit();
+            let _ = app.store.save(&mut crate::demo::earlier_audit());
             app.touch();
             app.save_now();
             app.scanned = true;
+            app.live = true;
             app.selected = app.devices.get(index).map(|d| d.ip);
         }
         app.refresh_history();
         if options.history {
             app.view = View::History;
         }
+        if options.compare
+            && let Some(id) = app.history.first().map(|a| a.id.clone())
+        {
+            app.compare_audit(&id);
+        }
+        if options.report
+            && let Some(id) = app.history.first().map(|a| a.id.clone())
+        {
+            app.report_audit(&id);
+        }
         app
     }
 
     fn start_scan(&mut self, ctx: &egui::Context) {
-        let Some(network) = self.networks.get(self.network).cloned() else { return };
-        if !self.all_saved() {
+        let chosen = self.chosen_networks();
+        if chosen.is_empty() || !self.all_saved() {
             return;
         }
-        self.audit = Audit::new(network_label(&network));
+        self.audit = Audit::new(networks::label(&chosen));
         self.memory = self.store.memory();
         self.origins.clear();
         self.editing = audits::Editing::default();
         self.view = View::Devices;
         self.live = true;
         self.devices.clear();
+        self.filter = None;
         self.selected = None;
         self.deep = None;
+        self.snmp = None;
+        self.snmp_problem = None;
         self.problem = None;
         self.scanned = true;
         self.discovering = true;
-        self.scan = Some(scan::network(network, self.nmap.clone(), notifier(ctx)));
+        self.scan = Some(scan::networks(chosen, self.nmap.clone(), notifier(ctx)));
     }
 
     fn stop_scan(&mut self) {
@@ -163,16 +215,25 @@ impl App {
         if let Some((_, scan)) = &self.deep {
             events.extend(scan.events.try_iter().map(|e| (false, e)));
         }
+        if let Some((ip, scan)) = &self.snmp
+            && let Some(Event::Snmp(result)) = scan.events.try_iter().next()
+        {
+            let ip = *ip;
+            self.snmp = None;
+            self.receive_snmp(ip, result);
+        }
         for (main, event) in events {
             match event {
+                // Handled above.
+                Event::Snmp(_) => {}
                 Event::NmapReady(Ok(nmap)) => self.nmap = Some(nmap),
                 Event::NmapReady(Err(e)) | Event::Problem(e) => self.problem = Some(e),
                 Event::Discovering => self.discovering = true,
                 Event::Found(devices) => {
                     self.discovering = false;
-                    self.selected =
-                        devices.iter().find(|d| d.evidence.is_gateway).or(devices.first()).map(|d| d.ip);
-                    self.devices = devices;
+                    let first = devices.iter().find(|d| d.evidence.is_gateway).or(devices.first());
+                    self.selected = self.selected.or(first.map(|d| d.ip));
+                    self.devices.extend(devices);
                     self.bring_notes();
                 }
                 Event::Updated(device) => {
@@ -189,6 +250,12 @@ impl App {
                     self.scan = None;
                     self.memory = Memory::default();
                     self.discovering = false;
+                    if self.devices.is_empty() && self.problem.is_none() {
+                        self.problem = Some(
+                            "No device answered. Check the range, and that this computer can reach it."
+                                .into(),
+                        );
+                    }
                 }
                 Event::Finished => self.deep = None,
             }
@@ -215,6 +282,7 @@ impl App {
                 ui.label(RichText::new("NetLantern").font(theme::strong(20.0)).color(p.text));
                 ui.add_space(16.0);
                 self.network_picker(ui);
+                self.watch_button(ui);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let dark = ui.visuals().dark_mode;
                     let (glyph, hint) =
@@ -226,7 +294,7 @@ impl App {
                     if response.clicked() {
                         ui.ctx().set_theme(if dark { egui::Theme::Light } else { egui::Theme::Dark });
                     }
-                    let in_history = self.view == View::History;
+                    let in_history = self.view != View::Devices;
                     let audits = Button::new("Saved audits").min_size(vec2(110.0, 36.0)).selected(in_history);
                     if ui.add(audits).clicked() {
                         self.save_now();
@@ -237,32 +305,18 @@ impl App {
                         if ui.add(Button::new("Stop").min_size(vec2(110.0, 36.0))).clicked() {
                             self.stop_scan();
                         }
-                    } else if self.scanned && primary(ui, "Scan again", 110.0).clicked() {
-                        let ctx = ui.ctx().clone();
-                        self.start_scan(&ctx);
+                    } else if self.scanned {
+                        let ready = self.networks.iter().any(|c| c.on);
+                        let button = |ui: &mut Ui| primary(ui, "Scan again", 110.0).clicked();
+                        if ui.add_enabled_ui(ready, button).inner {
+                            let ctx = ui.ctx().clone();
+                            self.start_scan(&ctx);
+                        }
                     }
                 });
             });
         });
         self.progress(ui);
-    }
-
-    fn network_picker(&mut self, ui: &mut Ui) {
-        let label = network_label;
-        let Some(current) = self.networks.get(self.network) else {
-            ui.label(RichText::new("No network connection").color(palette(ui).muted));
-            return;
-        };
-        ui.add_enabled_ui(self.scan.is_none(), |ui| {
-            egui::ComboBox::from_id_salt("network").width(260.0).selected_text(label(current)).show_ui(
-                ui,
-                |ui| {
-                    for (i, n) in self.networks.iter().enumerate() {
-                        ui.selectable_value(&mut self.network, i, label(n));
-                    }
-                },
-            );
-        });
     }
 
     /// A thin line under the top bar that fills up while devices are identified.
@@ -304,7 +358,9 @@ impl App {
             ui.add_space(20.0);
             if self.discovering {
                 ui.label(RichText::new("Looking for devices").font(theme::strong(26.0)).color(p.text));
-                ui.label(RichText::new("This takes about ten seconds.").color(p.muted));
+                let far = self.networks.iter().any(|c| c.on && c.network.routed);
+                let time = if far { "up to a minute for each network" } else { "about ten seconds" };
+                ui.label(RichText::new(format!("This takes {time}.")).color(p.muted));
                 return;
             }
             if self.scan.is_some() {
@@ -321,11 +377,19 @@ impl App {
             if self.networks.is_empty() {
                 ui.label("Connect to Wi-Fi or plug in a cable, then try again.");
                 if primary(ui, "Try again", 160.0).clicked() {
-                    self.networks = os::networks();
+                    self.networks = networks::choices(os::networks());
                 }
-            } else if primary(ui, "Scan network", 180.0).clicked() {
-                let ctx = ui.ctx().clone();
-                self.start_scan(&ctx);
+            } else {
+                let ready = self.networks.iter().any(|c| c.on);
+                let button = |ui: &mut Ui| primary(ui, "Scan network", 180.0).clicked();
+                if ui.add_enabled_ui(ready, button).inner {
+                    let ctx = ui.ctx().clone();
+                    self.start_scan(&ctx);
+                }
+            }
+            if let Some(problem) = &self.problem {
+                ui.add_space(14.0);
+                ui.label(RichText::new(problem).color(p.alert));
             }
             ui.add_space(14.0);
             ui.label(
@@ -383,6 +447,8 @@ impl App {
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.receive();
+        self.receive_file();
+        self.receive_checks(ctx);
         // Scan results arrive without the user's categories, and notes can change them.
         self.audit.apply_kinds(&mut self.devices);
         self.save_when_due(ctx);
@@ -392,12 +458,16 @@ impl eframe::App for App {
         self.save_now();
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let p = palette(ui);
         ui.painter().rect_filled(ui.max_rect(), 0.0, p.back);
         self.top_bar(ui);
-        if self.view == View::History {
-            CentralPanel::default().frame(Frame::new().fill(p.back)).show(ui, |ui| self.history_page(ui));
+        if self.view != View::Devices {
+            CentralPanel::default().frame(Frame::new().fill(p.back)).show(ui, |ui| match self.view {
+                View::Compare => self.compare_page(ui),
+                View::Report => self.report_page(ui),
+                _ => self.history_page(ui),
+            });
         } else if self.devices.is_empty() {
             CentralPanel::default()
                 .frame(Frame::new().fill(p.back).inner_margin(24))
@@ -410,13 +480,10 @@ impl eframe::App for App {
                 .show(ui, |ui| self.device_list(ui));
             CentralPanel::default().frame(Frame::new().fill(p.back)).show(ui, |ui| self.device_detail(ui));
         }
+        self.open_dialog(ui.ctx(), frame);
         self.toast(ui);
         self.take_screenshot(ui);
     }
-}
-
-fn network_label(network: &Network) -> String {
-    format!("{}  ·  {}", network.adapter, network.cidr())
 }
 
 fn notifier(ctx: &egui::Context) -> Arc<dyn Fn() + Send + Sync> {
@@ -470,5 +537,7 @@ fn demo_network() -> Network {
         ip: Ipv4Addr::new(192, 0, 2, 10),
         prefix: 24,
         gateway: Some(Ipv4Addr::new(192, 0, 2, 1)),
+        dns: Vec::new(),
+        routed: false,
     }
 }

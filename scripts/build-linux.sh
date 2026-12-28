@@ -40,7 +40,7 @@ cp assets/linux/netlantern.desktop "$app"
 cp assets/icon.png "$app/netlantern.png"
 ln -s netlantern.png "$app/.DirIcon"
 cp LICENSE "$app/usr/share/licenses/NetLantern.txt"
-cp assets/linux/*-LICENSE.txt "$app/usr/share/licenses"
+cp assets/linux/*-LICENSE.txt assets/fonts/*-LICENSE.txt "$app/usr/share/licenses"
 
 curl -fsSL -o "$work/runtime" \
     "https://github.com/AppImage/type2-runtime/releases/download/$runtime/runtime-x86_64"

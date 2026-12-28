@@ -3,14 +3,16 @@
 //! Every audit is one encrypted file, because it can hold passwords and describes
 //! the inside of a network.
 
+use crate::backup;
 use crate::model::{Device, Evidence, Kind, Mac, Stage};
 use crate::os;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
-const FORMAT: u32 = 1;
+/// 2: notes have a status. Version 0.2.0 would drop it when saving.
+const FORMAT: u32 = 2;
 const EXTENSION: &str = "audit";
 
 /// Deliberately without `Debug`, so a password cannot end up in a log.
@@ -28,6 +30,29 @@ impl Login {
     }
 }
 
+/// How far the user is with one device. Saved by name, so do not rename these.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Status {
+    #[default]
+    Open,
+    Checked,
+    Problem,
+    Solved,
+}
+
+impl Status {
+    pub const ALL: [Status; 4] = [Status::Open, Status::Checked, Status::Problem, Status::Solved];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Open => "Not checked",
+            Status::Checked => "Checked",
+            Status::Problem => "Has a problem",
+            Status::Solved => "Solved",
+        }
+    }
+}
+
 /// What the user wrote about one device.
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -35,8 +60,11 @@ pub struct Annotation {
     pub name: String,
     /// The user's own category, or none to use the recognised one.
     pub kind: Option<Kind>,
+    pub status: Status,
     pub notes: String,
     pub logins: Vec<Login>,
+    /// The access code for SNMP. As secret as a password.
+    pub snmp_code: String,
     /// When the user last changed it, in seconds since 1970. Zero if never.
     pub edited: u64,
 }
@@ -47,11 +75,20 @@ impl Annotation {
         !self.is_empty() || self.edited > 0
     }
 
+    /// The note for a new audit. The device has to be checked again, but a problem
+    /// stays one until the user says that it is solved.
+    pub fn for_new_audit(&self) -> Self {
+        let status = if self.status == Status::Problem { Status::Problem } else { Status::Open };
+        Self { status, ..self.clone() }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.name.trim().is_empty()
             && self.kind.is_none()
+            && self.status == Status::Open
             && self.notes.trim().is_empty()
             && self.logins.iter().all(Login::is_empty)
+            && self.snmp_code.is_empty()
     }
 }
 
@@ -117,15 +154,15 @@ impl Audit {
 
 /// What tells a device apart from all others, on any network. An IP address does
 /// not: many networks use the same ones.
-#[derive(Clone, Copy, PartialEq)]
-enum Identity {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Identity {
     /// This PC. Audits can only be opened on the PC that saved them.
     ThisPc,
     Mac(Mac),
 }
 
 impl Identity {
-    fn of(evidence: &Evidence) -> Option<Self> {
+    pub fn of(evidence: &Evidence) -> Option<Self> {
         if evidence.is_self {
             return Some(Self::ThisPc);
         }
@@ -166,6 +203,17 @@ impl Memory {
     /// The latest note for a device and the title of the audit it comes from.
     pub fn find(&self, device: &Device, devices: &[Device]) -> Option<(&Annotation, &str)> {
         let identity = Identity::of(&device.evidence)?;
+        // Audits from a backup know this PC only by its MAC address.
+        self.find_as(identity, device, devices)
+            .or_else(|| self.find_as(Identity::Mac(device.evidence.mac?), device, devices))
+    }
+
+    fn find_as(
+        &self,
+        identity: Identity,
+        device: &Device,
+        devices: &[Device],
+    ) -> Option<(&Annotation, &str)> {
         let shared = devices.iter().filter(|d| Identity::of(&d.evidence) == Some(identity)).count() > 1;
         self.0
             .iter()
@@ -174,6 +222,23 @@ impl Memory {
             .filter(|r| !r.note.is_empty())
             .map(|r| (&r.note, r.audit.as_str()))
     }
+}
+
+/// An audit in a backup, with the id that its own file name has.
+#[derive(Serialize, Deserialize)]
+struct Entry {
+    id: String,
+    audit: Audit,
+}
+
+/// What happened to the audits of a backup.
+#[derive(Debug, Default, PartialEq)]
+pub struct Restored {
+    pub added: usize,
+    /// Were here already.
+    pub known: usize,
+    /// Need a newer version of the app.
+    pub newer: usize,
 }
 
 /// One line in the list of saved audits.
@@ -223,6 +288,7 @@ impl Store {
             audit.id =
                 (0..).map(|n| format!("{base}-{n}")).find(|id| !self.path(id).exists()).unwrap_or_default();
         }
+        audit.format = audit.format.max(FORMAT);
         let json = serde_json::to_vec(audit).map_err(|e| e.to_string())?;
         let encrypted = os::encrypt(&json)?;
         // Write next to the old file first, so a crash never leaves half an audit.
@@ -243,6 +309,54 @@ impl Store {
         Ok(audit)
     }
 
+    /// All audits in one file that opens with the password, how many are in it, and
+    /// how many could not be read and are missing.
+    pub fn backup(&self, password: &str) -> Result<(Vec<u8>, usize, usize), String> {
+        let (audits, unreadable) = self.load_all();
+        let count = audits.len();
+        let entries: Vec<Entry> =
+            audits.into_iter().map(|audit| Entry { id: audit.id.clone(), audit }).collect();
+        let json = serde_json::to_vec(&entries).map_err(|e| e.to_string())?;
+        Ok((backup::lock(password, &json)?, count, unreadable))
+    }
+
+    /// Adds the audits from a backup. Nothing is overwritten: what is already here is
+    /// skipped, and an audit that was changed since then is kept next to the old one.
+    pub fn restore(&self, file: &[u8], password: &str) -> Result<Restored, String> {
+        let entries: Vec<Entry> = serde_json::from_slice(&backup::unlock(password, file)?)
+            .map_err(|_| "The backup cannot be read. It may come from a newer version.")?;
+        let content = |audit: &Audit| serde_json::to_vec(audit).unwrap_or_default();
+        let mut known: BTreeSet<Vec<u8>> = self.load_all().0.iter().map(content).collect();
+        let mut done = Restored::default();
+        for Entry { id, audit } in entries {
+            if audit.format > FORMAT {
+                done.newer += 1;
+                continue;
+            }
+            let mut copy = audit.clone();
+            // It may be another PC now. Its MAC address still tells which device it was.
+            copy.devices.iter_mut().for_each(|d| d.evidence.is_self = false);
+            let mut second = copy.clone();
+            second.name = format!("{} (from backup)", audit.title());
+            if [&audit, &copy, &second].into_iter().any(|a| known.contains(&content(a))) {
+                done.known += 1;
+                continue;
+            }
+            // Ids become file names, so one from a file is used only if it looks right.
+            let fits = !id.is_empty() && id.chars().all(|c| c.is_ascii_digit() || c == '-');
+            if fits && !self.path(&id).exists() {
+                copy.id = id;
+            } else {
+                copy = second;
+                copy.id = String::new();
+            }
+            self.save(&mut copy)?;
+            known.insert(content(&copy));
+            done.added += 1;
+        }
+        Ok(done)
+    }
+
     pub fn delete(&self, id: &str) -> Result<(), String> {
         std::fs::remove_file(self.path(id)).map_err(|e| e.to_string())
     }
@@ -258,6 +372,11 @@ impl Store {
             devices: audit.devices.len(),
         };
         (audits.into_iter().map(summary).collect(), unreadable)
+    }
+
+    /// Shows every readable audit to `see`.
+    pub fn for_each(&self, see: impl FnMut(&Audit)) {
+        self.load_all().0.iter().for_each(see);
     }
 
     pub fn memory(&self) -> Memory {
@@ -325,8 +444,10 @@ mod tests {
         let note = Annotation {
             name: "Front desk".into(),
             kind: None,
+            status: Status::Problem,
             notes: "Line 1\nLine 2".into(),
             logins: vec![login],
+            snmp_code: "example".into(),
             edited: 0,
         };
         audit.annotations.insert(IP, note);
@@ -398,6 +519,66 @@ mod tests {
         let old = r#"{"name":"Desk","notes":"","logins":[],"edited":5}"#;
         let note: Annotation = serde_json::from_str(old).unwrap();
         assert!(note.name == "Desk" && note.kind.is_none());
+    }
+
+    #[test]
+    fn a_new_audit_starts_with_unchecked_devices() {
+        let with = |status| Annotation { status, ..Default::default() };
+        assert!(with(Status::Checked).for_new_audit().is_empty());
+        assert!(with(Status::Solved).for_new_audit().is_empty());
+        assert_eq!(with(Status::Problem).for_new_audit().status, Status::Problem);
+        assert!(!with(Status::Checked).is_empty());
+    }
+
+    #[test]
+    fn a_backup_brings_everything_back_once() {
+        let store = Store::temporary();
+        let mut first = audit();
+        store.save(&mut first).unwrap();
+        let mut second = audit();
+        second.name = "Second".into();
+        store.save(&mut second).unwrap();
+        let (file, count, unreadable) = store.backup("a long password").unwrap();
+        assert_eq!((count, unreadable), (2, 0));
+
+        // Nothing is missing, so nothing is added.
+        let same = Restored { known: 2, ..Default::default() };
+        assert_eq!(store.restore(&file, "a long password").unwrap(), same);
+        assert!(store.restore(&file, "another password").is_err());
+
+        // On an empty PC everything is new, but only the first time.
+        let other = Store::temporary();
+        assert_eq!(other.restore(&file, "a long password").unwrap().added, 2);
+        assert_eq!(other.restore(&file, "a long password").unwrap(), same);
+        let copy = other.load(&first.id).unwrap();
+        assert_eq!(copy.name, first.name);
+        assert!(copy.annotations == first.annotations);
+
+        // A changed audit stays, and the older one comes next to it.
+        second.name = "Second, changed".into();
+        store.save(&mut second).unwrap();
+        assert_eq!(store.restore(&file, "a long password").unwrap().added, 1);
+        assert_eq!(store.restore(&file, "a long password").unwrap(), same);
+        assert_eq!(store.load(&second.id).unwrap().name, "Second, changed");
+        assert!(store.list().0.iter().any(|a| a.title == "Second (from backup)"));
+    }
+
+    #[test]
+    fn a_backup_cannot_choose_where_it_is_written() {
+        let store = Store::temporary();
+        let entries = [Entry { id: "../../evil".into(), audit: audit() }];
+        let file = backup::lock("a long password", &serde_json::to_vec(&entries).unwrap()).unwrap();
+        assert_eq!(store.restore(&file, "a long password").unwrap().added, 1);
+        assert_eq!(store.list().0.len(), 1);
+    }
+
+    #[test]
+    fn older_audits_are_saved_in_the_new_format() {
+        let store = Store::temporary();
+        let mut old = audit();
+        old.format = 1;
+        store.save(&mut old).unwrap();
+        assert_eq!(store.load(&old.id).unwrap().format, FORMAT);
     }
 
     #[test]

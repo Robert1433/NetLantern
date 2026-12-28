@@ -1,8 +1,8 @@
 //! Everything about the selected device, starting with what can be done with it.
 
-use super::audits::display_name;
 use super::theme::{self, Palette, icon, palette};
 use super::{App, icon_text, notifier};
+use crate::compare::display_name;
 use crate::model::{Action, Capability, Device, Readiness, Stage, Supply};
 use crate::scan;
 use eframe::egui::{
@@ -44,7 +44,7 @@ impl App {
                         action = Some(a);
                     }
                 }
-                let supplies = device.evidence.printer.as_ref().map_or(&[][..], |pr| &pr.supplies);
+                let supplies = device.evidence.supplies();
                 if !supplies.is_empty() {
                     section(ui, p, "Ink and toner");
                     supplies.iter().for_each(|s| supply(ui, p, s));
@@ -57,7 +57,9 @@ impl App {
                 }
                 section(ui, p, "Details");
                 details(ui, p, device);
+                super::snmp::ports(ui, p, device);
                 services(ui, p, device);
+                self.snmp_section(ui, p, device);
             });
         });
         if let Some(action) = action {
@@ -95,7 +97,7 @@ impl App {
                 let Some(nmap) = self.nmap.clone().filter(|_| self.live) else { return };
                 let button = Button::new("Scan deeper").min_size(vec2(button_width, 36.0));
                 let response = ui
-                    .add_enabled(self.deep.is_none() && self.scan.is_none(), button)
+                    .add_enabled(self.deep.is_none() && self.scan.is_none() && self.snmp.is_none(), button)
                     .on_hover_text("Checks the 1000 most common ports. Takes a few minutes.")
                     .on_disabled_hover_text("Wait for the current scan to finish.");
                 if response.clicked() {

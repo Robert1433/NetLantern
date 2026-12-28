@@ -19,7 +19,7 @@ SHA256 = "06b91e022b7ee899a63efced879392a74f0bacbda54e4467e9f663220d173a10"
 ICONS = {
     0xE73E: 0xE182,  # check
     0xE713: 0xE272,  # gear-six
-    0xE733: 0xE3DE,  # prohibit
+    0xECE4: 0xE3DE,  # prohibit
     0xE7BA: 0xE4E0,  # warning
     0xE706: 0xE472,  # sun
     0xE708: 0xE330,  # moon
@@ -36,6 +36,11 @@ ICONS = {
     0xE714: 0xE4DA,  # video-camera
     0xE7FC: 0xE26E,  # game-controller
     0xE80F: 0xE2C2,  # house
+    0xE717: 0xE3B8,  # phone
+    0xE945: 0xE2DE,  # lightning
+    0xE8AB: 0xE0A0,  # arrows-left-right
+    0xEC05: 0xE0F2,  # broadcast
+    0xEA18: 0xE40A,  # shield
     0xE968: 0xEDDE,  # network
     0xE9CE: 0xE3E8,  # question
 }

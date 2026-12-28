@@ -1,12 +1,14 @@
 //! The bundled Nmap: unpacking it, running it and reading its XML output.
 
 use crate::model::{Evidence, Mac, Port};
+use crate::net::Network;
 use crate::os;
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -17,15 +19,44 @@ static BUNDLE: &[u8] = include_bytes!("../third_party/nmap/nmap-linux-slim.zip")
 pub const VERSION: &str = "7.993";
 
 /// Ports that say something about what a home or office device is.
-const PORTS: &str = "21-23,53,80-82,88,111,135,139,443,445,515,548,554,631,873,1400,1883,\
-1925,1926,2049,2323,3000,3001,3306,3389,3689,5000,5001,5060,5357,5432,5555,5900,5901,5985,6053,\
-6466,6467,6668,7000,7100,7547,8000-8002,8006,8008,8009,8060,8080,8081,8086,8096,8123,8200,8291,\
-8443,8554,8728,8883,8888,9000,9080,9090,9100,9197,9295,9999,10000,22000,32400,34567,37777,47984,\
-47989,49152,55000,62078";
+const PORTS: &str = "21-23,53,80-82,88,111,135,139,443,445,515,548,554,631,873,1400,1433,1883,\
+1925,1926,2049,2323,2375,3000,3001,3306,3389,3493,3689,5000,5001,5060,5357,5432,5555,5900,5901,\
+5985,6053,6379,6466,6467,6668,7000,7100,7547,8000-8002,8006,8008,8009,8060,8080,8081,8086,8096,\
+8123,8200,8291,8443,8554,8728,8883,8888,9000,9080,9090,9100,9197,9295,9999,10000,22000,27017,\
+32400,34567,37777,47984,47989,49152,55000,62078";
+
+/// Ports that tell whether a device exists. Most devices answer on one of them, even
+/// if only to refuse.
+const ROUTED_PORTS: &str = "22,23,80,135,139,443,445,554,3389,5060,8080,9100,62078";
+
+/// Goes up when a scan starts to check more, so that audits from before are not
+/// compared on things they never looked at. Version 0.2.0 saved nothing, which reads as 0.
+pub const COVERAGE: u8 = 1;
+const PORTS_SINCE_1: [u16; 5] = [1433, 2375, 3493, 6379, 27017];
+const SCRIPTS_SINCE_1: [&str; 3] = ["sslv2", "sshv1", "smb2-security-mode"];
+
+/// Is this one of the ports that every scan with this coverage checks?
+pub fn is_usual_port(number: u16, coverage: u8) -> bool {
+    if coverage < 1 && PORTS_SINCE_1.contains(&number) {
+        return false;
+    }
+    PORTS.split(',').any(|part| match part.split_once('-') {
+        Some((from, to)) => {
+            from.parse().is_ok_and(|from| number >= from) && to.parse().is_ok_and(|to| number <= to)
+        }
+        None => part.parse() == Ok(number),
+    })
+}
+
+/// Does every scan with this coverage run this script, and not only a deeper one?
+pub fn is_usual_script(id: &str, coverage: u8) -> bool {
+    !(coverage < 1 && SCRIPTS_SINCE_1.contains(&id)) && SCRIPTS.split(',').any(|s| s == id)
+}
 
 /// Scripts read what a service tells every visitor. None of them tries to log in,
 /// not even anonymously; keep it that way when adding one.
-const SCRIPTS: &str = "http-title,ssl-cert,smb-protocols,rdp-ntlm-info,vnc-info";
+const SCRIPTS: &str = "http-title,ssl-cert,sslv2,sshv1,smb-protocols,smb2-security-mode,rdp-ntlm-info,\
+vnc-info";
 const DEEP_SCRIPTS: &str = "http-title,ssl-cert,smb-protocols,rdp-ntlm-info,vnc-info,nbstat,ssh-hostkey,sshv1,\
 ssl-date,sslv2,tls-alpn,http-generator,mysql-info,rtsp-methods,hnap-info,afp-serverinfo,\
 imap-capabilities,pop3-capabilities,smtp-commands,smb2-security-mode,smb2-time";
@@ -41,6 +72,9 @@ pub struct Nmap {
 impl Nmap {
     /// Unpacks Nmap into the user's own data folder and checks that it starts.
     pub fn prepare() -> Result<Self, String> {
+        // A scan and the watcher may both be the first.
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _guard = ONE_AT_A_TIME.lock();
         let dir = os::data_dir().join(format!("nmap-{VERSION}"));
         unpack(&dir).map_err(|e| format!("Could not unpack Nmap to {}: {e}", dir.display()))?;
 
@@ -61,12 +95,13 @@ impl Nmap {
     }
 
     /// Finds the addresses that answer, with their MAC and DNS name when known.
-    pub fn discover(&self, cidr: &str, cancel: &AtomicBool) -> Result<HashMap<Ipv4Addr, Evidence>, String> {
-        let mut args = vec!["-sn", "-T4", "--max-retries", "2", "-oX", "-"];
-        if !self.raw {
-            args.push("--unprivileged");
-        }
-        args.push(cidr);
+    pub fn discover(
+        &self,
+        network: &Network,
+        cancel: &AtomicBool,
+    ) -> Result<HashMap<Ipv4Addr, Evidence>, String> {
+        let args = discover_args(network, self.raw);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
         parse(&self.run(&args, cancel, Duration::from_secs(120))?)
     }
 
@@ -190,6 +225,33 @@ impl Nmap {
     }
 }
 
+fn discover_args(network: &Network, raw: bool) -> Vec<String> {
+    let mut args: Vec<String> =
+        ["-sn", "-T4", "--max-retries", "2", "-oX", "-"].into_iter().map(str::to_owned).collect();
+    // Left alone, Nmap asks the name servers of this PC, which are often on the internet.
+    let dns = network.local_dns();
+    if dns.is_empty() {
+        args.push("-n".into());
+    } else {
+        let list: Vec<String> = dns.iter().map(ToString::to_string).collect();
+        args.extend(["--dns-servers".into(), list.join(",")]);
+    }
+    if !raw {
+        args.push("--unprivileged".into());
+    }
+    if network.routed {
+        // Nothing but answers to these can show a device behind a router. Without a rate,
+        // waiting for unused addresses takes longer than the whole scan is allowed to.
+        args.push(format!("-PS{ROUTED_PORTS}"));
+        args.extend(["--min-rate", "500", "--max-rtt-timeout", "700ms"].map(str::to_owned));
+        if raw {
+            args.push("-PE".into());
+        }
+    }
+    args.push(network.cidr());
+    args
+}
+
 /// Makes the folder match the bundle: writes files that are missing or differ, and
 /// removes scripts and script data that an earlier version of the app left there.
 fn unpack(dir: &Path) -> std::io::Result<()> {
@@ -262,7 +324,8 @@ fn parse(xml: &str) -> Result<HashMap<Ipv4Addr, Evidence>, String> {
             continue;
         }
         let mut ip = None;
-        let mut evidence = Evidence::default();
+        let unfinished = host.attribute("timedout") == Some("true");
+        let mut evidence = Evidence { unfinished, ..Default::default() };
         for address in host.children().filter(|n| n.has_tag_name("address")) {
             let value = address.attribute("addr").unwrap_or_default();
             match address.attribute("addrtype") {
@@ -331,6 +394,40 @@ fn scripts(node: roxmltree::Node) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_the_usual_ports() {
+        assert!([21, 22, 23, 80, 8001, 62078].into_iter().all(|p| is_usual_port(p, 0)));
+        assert!(![20, 24, 1234, 8003].into_iter().any(|p| is_usual_port(p, COVERAGE)));
+        assert!(is_usual_port(1433, 1) && !is_usual_port(1433, 0));
+        assert!(
+            is_usual_script("sslv2", 1) && !is_usual_script("sslv2", 0) && is_usual_script("ssl-cert", 0)
+        );
+    }
+
+    #[test]
+    fn names_are_never_looked_up_on_the_internet() {
+        let mut network = Network {
+            adapter: String::new(),
+            ip: [10, 0, 0, 7].into(),
+            prefix: 24,
+            gateway: None,
+            dns: vec![[8, 8, 8, 8].into()],
+            routed: false,
+        };
+        let args = discover_args(&network, false);
+        assert!(args.contains(&"-n".to_owned()) && !args.contains(&"--dns-servers".to_owned()));
+        network.dns.push([10, 0, 0, 1].into());
+        let args = discover_args(&network, false);
+        let at = args.iter().position(|a| a == "--dns-servers").unwrap();
+        assert_eq!(args[at + 1], "10.0.0.1");
+        assert!(!args.contains(&"-n".to_owned()));
+        assert!(!args.iter().any(|a| a.starts_with("-PS")));
+        network.routed = true;
+        let args = discover_args(&network, false);
+        assert!(args.iter().any(|a| a.starts_with("-PS")) && args.contains(&"--min-rate".to_owned()));
+        assert_eq!(args.last().unwrap(), "10.0.0.0/24");
+    }
 
     const SAMPLE: &str = r#"<?xml version="1.0"?><!DOCTYPE nmaprun>
 <nmaprun><host><status state="up"/>

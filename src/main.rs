@@ -2,7 +2,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod actions;
+mod backup;
 mod classify;
+mod compare;
 mod demo;
 mod history;
 mod model;
@@ -10,8 +12,10 @@ mod net;
 mod nmap;
 mod os;
 mod probe;
+mod report;
 mod scan;
 mod ui;
+mod watch;
 
 use eframe::egui;
 
@@ -36,6 +40,8 @@ fn main() {
             "--demo" => options.demo = true,
             "--light" => options.light = true,
             "--history" => options.history = true,
+            "--compare" => options.compare = true,
+            "--report" => options.report = true,
             "--select" => options.select = args.next().and_then(|n| n.parse().ok()),
             "--screenshot" => options.screenshot = args.next().map(Into::into),
             _ => eprintln!("Unknown option {arg}"),
@@ -50,7 +56,7 @@ fn main() {
         // Linux desktops find the icon and the menu entry by this name.
         .with_app_id("netlantern")
         .with_inner_size([1120.0, 760.0])
-        .with_min_inner_size([820.0, 520.0])
+        .with_min_inner_size([860.0, 520.0])
         .with_icon(icon());
     let native = eframe::NativeOptions { viewport, ..Default::default() };
     let result =
@@ -79,7 +85,7 @@ fn cli() {
     };
     println!("Scanning {} on {}", network.cidr(), network.adapter);
     let started = std::time::Instant::now();
-    let scan = scan::network(network, None, std::sync::Arc::new(|| {}));
+    let scan = scan::networks(vec![network], None, std::sync::Arc::new(|| {}));
     for event in &scan.events {
         let t = started.elapsed().as_secs_f32();
         match event {
@@ -105,7 +111,7 @@ fn cli() {
                     println!("    ! {w}");
                 }
             }
-            scan::Event::Updated(_) => {}
+            scan::Event::Updated(_) | scan::Event::Snmp(_) => {}
             scan::Event::Finished => println!("\n[{t:.1}s] Finished"),
         }
     }

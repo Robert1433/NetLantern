@@ -260,6 +260,19 @@ pub fn local_time(seconds: u64) -> String {
 
 // ---- Starting programs ----
 
+/// Without `notify-send` the alert is only in the window.
+pub fn notify(title: &str, text: &str) {
+    // The text has names from the network, and some desktops read it as markup.
+    let text = text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let started = background(Path::new("notify-send"))
+        .args(["--app-name=NetLantern", "--", title, &text])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let _ = started;
+}
+
 pub fn open_url(url: &str) -> Result<(), String> {
     start(&[("xdg-open", &[url])], "Install xdg-utils to open links.")
 }
@@ -349,6 +362,7 @@ fn start(programs: &[(&str, &[&str])], none: &str) -> Result<(), String> {
 /// Connected IPv4 networks; the ones that lead to the internet come first.
 pub fn networks() -> Vec<Network> {
     let routes = std::fs::read_to_string("/proc/net/route").map(|t| parse_routes(&t)).unwrap_or_default();
+    let dns = name_servers();
     let mut found: Vec<(u32, Network)> = Vec::new();
     unsafe {
         let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
@@ -369,12 +383,27 @@ pub fn networks() -> Vec<Network> {
             }
             let adapter = CStr::from_ptr(a.ifa_name).to_string_lossy().into_owned();
             let (metric, gateway) = routes.get(&adapter).map_or((u32::MAX, None), |r| (r.0, Some(r.1)));
-            found.push((metric, Network { adapter, ip, prefix, gateway }));
+            found.push((metric, Network { adapter, ip, prefix, gateway, dns: dns.clone(), routed: false }));
         }
         libc::freeifaddrs(list);
     }
     found.sort_by_key(|(metric, n)| (n.gateway.is_none(), *metric));
     found.into_iter().map(|(_, n)| n).collect()
+}
+
+/// The name servers of this system. systemd-resolved puts itself in the usual file
+/// and lists the servers that it asks in another one.
+fn name_servers() -> Vec<Ipv4Addr> {
+    let read = |file| std::fs::read_to_string(file).map(|t| parse_name_servers(&t)).unwrap_or_default();
+    let servers = read("/etc/resolv.conf");
+    if servers.iter().any(Ipv4Addr::is_loopback) { read("/run/systemd/resolve/resolv.conf") } else { servers }
+}
+
+fn parse_name_servers(text: &str) -> Vec<Ipv4Addr> {
+    text.lines()
+        .filter_map(|l| l.trim().strip_prefix("nameserver"))
+        .filter_map(|l| l.split_whitespace().next()?.parse().ok())
+        .collect()
 }
 
 unsafe fn ipv4(address: *const libc::sockaddr) -> Option<Ipv4Addr> {
@@ -482,6 +511,12 @@ mod tests {
         assert!(unseal(&[2; 32], &sealed).is_err());
         assert!(unseal(&[1; 32], &sealed[..20]).is_err());
         assert_ne!(sealed, seal(&[1; 32], b"secret").unwrap());
+    }
+
+    #[test]
+    fn reads_name_servers() {
+        let text = "# made by a tool\nsearch lan\nnameserver 192.0.2.1\nnameserver ::1\n nameserver 198.51.100.7 # x\n";
+        assert_eq!(parse_name_servers(text), [Ipv4Addr::new(192, 0, 2, 1), Ipv4Addr::new(198, 51, 100, 7)]);
     }
 
     #[test]

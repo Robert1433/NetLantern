@@ -29,13 +29,21 @@ pub enum Kind {
     Camera,
     Console,
     SmartHome,
+    IpPhone,
+    Ups,
+    Switch,
+    AccessPoint,
+    Firewall,
     Network,
     Unknown,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 13] = [
+    pub const ALL: [Kind; 18] = [
         Kind::Router,
+        Kind::Firewall,
+        Kind::Switch,
+        Kind::AccessPoint,
         Kind::Computer,
         Kind::Server,
         Kind::Printer,
@@ -46,6 +54,8 @@ impl Kind {
         Kind::Camera,
         Kind::Console,
         Kind::SmartHome,
+        Kind::IpPhone,
+        Kind::Ups,
         Kind::Network,
         Kind::Unknown,
     ];
@@ -63,6 +73,11 @@ impl Kind {
             Kind::Camera => "Camera",
             Kind::Console => "Game console",
             Kind::SmartHome => "Smart home device",
+            Kind::IpPhone => "IP phone",
+            Kind::Ups => "UPS",
+            Kind::Switch => "Switch",
+            Kind::AccessPoint => "Access point",
+            Kind::Firewall => "Firewall",
             Kind::Network => "Network equipment",
             Kind::Unknown => "Unknown device",
         }
@@ -169,6 +184,55 @@ pub struct TvInfo {
     pub os: String,
 }
 
+/// A network socket of a switch or another device.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetPort {
+    pub name: String,
+    /// What the administrator wrote about it.
+    pub note: String,
+    pub up: bool,
+    /// Megabits per second. Zero if unknown.
+    pub megabits: u32,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpsInfo {
+    pub model: String,
+    /// Percent.
+    pub charge: Option<u8>,
+    /// How long the battery would last, in minutes.
+    pub minutes: Option<u32>,
+    /// Percent of what the UPS can deliver.
+    pub load: Option<u8>,
+    /// Degrees Celsius.
+    pub temperature: Option<i32>,
+    pub on_battery: bool,
+    pub low: bool,
+    /// The battery is worn out.
+    pub replace: bool,
+}
+
+/// What a device told over SNMP, after the user gave its access code.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SnmpInfo {
+    pub description: String,
+    pub name: String,
+    pub contact: String,
+    pub location: String,
+    /// Seconds since it was switched on.
+    pub uptime: Option<u64>,
+    pub ups: Option<UpsInfo>,
+    pub supplies: Vec<Supply>,
+    pub ports: Vec<NetPort>,
+    /// The access code is one that everyone tries first.
+    pub common_code: bool,
+    /// The device was too slow to tell everything.
+    pub unfinished: bool,
+}
+
 /// Everything learned about one address, before it is interpreted.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -181,6 +245,12 @@ pub struct Evidence {
     pub mdns_host: String,
     pub is_self: bool,
     pub is_gateway: bool,
+    /// The scan ended before the ports of this device were checked.
+    pub unfinished: bool,
+    /// More than the usual ports were checked.
+    pub deep: bool,
+    /// Which list of ports and scripts was used, see `nmap::COVERAGE`.
+    pub coverage: u8,
     pub ports: Vec<Port>,
     pub host_scripts: Vec<(String, String)>,
     pub os_guess: String,
@@ -188,9 +258,16 @@ pub struct Evidence {
     pub mdns: Vec<MdnsService>,
     pub printer: Option<PrinterInfo>,
     pub tv: Option<TvInfo>,
+    pub snmp: Option<SnmpInfo>,
 }
 
 impl Evidence {
+    /// Ink and toner levels, from the first source that knows them.
+    pub fn supplies(&self) -> &[Supply] {
+        let printer = self.printer.as_ref().map_or(&[][..], |p| &p.supplies);
+        if printer.is_empty() { self.snmp.as_ref().map_or(&[], |s| &s.supplies) } else { printer }
+    }
+
     pub fn port(&self, number: u16) -> Option<&Port> {
         self.ports.iter().find(|p| p.number == number)
     }

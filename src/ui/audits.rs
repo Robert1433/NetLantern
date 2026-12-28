@@ -4,7 +4,7 @@ use super::theme::{self, Palette, palette};
 use super::{App, View, primary};
 use crate::history::{Annotation, Audit, Login, Summary};
 use crate::model::{Device, Kind, Stage};
-use crate::win;
+use crate::os;
 use eframe::egui::{
     self, Align, Button, ComboBox, Frame, Label, Layout, Margin, RichText, ScrollArea, TextEdit, Ui, vec2,
 };
@@ -131,7 +131,7 @@ impl App {
             let state = match (&self.save_error, self.changed.is_some()) {
                 (Some(_), _) => "Not saved".to_owned(),
                 (None, true) => "Saving".to_owned(),
-                (None, false) => format!("Saved. Scanned {}", win::local_time(self.audit.scanned)),
+                (None, false) => format!("Saved. Scanned {}", os::local_time(self.audit.scanned)),
             };
             let color = if self.save_error.is_some() { p.alert } else { p.muted };
             ui.label(RichText::new(state).small().color(color));
@@ -181,14 +181,14 @@ impl App {
                     note.logins.push(Login::default());
                     self.editing.revealed = Some((ip, note.logins.len() - 1));
                 }
-                let text = "Saved with the audit, encrypted for your Windows account.";
+                let text = format!("Saved with the audit, encrypted for your {}.", os::ACCOUNT);
                 ui.add(Label::new(RichText::new(text).small().color(p.muted)).wrap());
             });
         });
         if note != before {
             // A new, still empty login is not a change worth remembering.
             if !(note.is_empty() && before.is_empty()) {
-                note.edited = win::now();
+                note.edited = os::now();
             }
             self.audit.annotations.insert(ip, note);
             self.audit.apply_kinds(&mut self.devices);
@@ -214,8 +214,8 @@ impl App {
                         self.editing.revealed = (!shown).then_some(key);
                     }
                     if ui.add_enabled(!login.password.is_empty(), Button::new("Copy password")).clicked() {
-                        match win::copy_secret(&login.password) {
-                            Ok(()) => self.say("Password copied. It stays out of the clipboard history."),
+                        match os::copy_secret(&login.password) {
+                            Ok(()) => self.say(os::SECRET_COPIED),
                             Err(e) => self.say(format!("That did not work: {e}")),
                         }
                     }
@@ -255,8 +255,9 @@ impl App {
                 if self.unreadable > 0 {
                     ui.add_space(12.0);
                     let text = format!(
-                        "{} saved audits cannot be opened. They belong to another Windows account, are damaged, or come from a newer version. They were left unchanged.",
-                        self.unreadable
+                        "{} saved audits cannot be opened. They belong to another {}, are damaged, or come from a newer version. They were left unchanged.",
+                        self.unreadable,
+                        os::ACCOUNT
                     );
                     ui.add(Label::new(RichText::new(text).color(p.muted)).wrap());
                 }
@@ -449,7 +450,7 @@ fn history_row(
                 let devices = if audit.devices == 1 { "device" } else { "devices" };
                 let mut line = format!(
                     "{}  ·  {} {devices}  ·  {}",
-                    win::local_time(audit.scanned),
+                    os::local_time(audit.scanned),
                     audit.devices,
                     audit.network
                 );

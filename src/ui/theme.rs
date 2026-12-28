@@ -70,7 +70,8 @@ impl Palette {
     }
 }
 
-/// Glyphs from the icon font that ships with Windows 10 and 11.
+/// Glyphs from the icon font that ships with Windows 10 and 11. The icon font for
+/// Linux has the same codes; `scripts/linux-icons.py` makes it.
 pub mod icon {
     pub const CHECK: &str = "\u{E73E}";
     pub const SETTINGS: &str = "\u{E713}";
@@ -155,29 +156,43 @@ pub fn install(ctx: &egui::Context) {
     }
 }
 
-/// Uses the fonts Windows already has, so the app looks native and stays small.
-fn fonts() -> FontDefinitions {
-    let mut fonts = FontDefinitions::default();
+/// The regular, semibold and icon font. Windows already has good ones, so the app
+/// looks native there and stays small.
+#[cfg(windows)]
+fn font_files() -> [Option<FontData>; 3] {
     let folder = std::env::var_os("WINDIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| "C:\\Windows".into())
         .join("Fonts");
-    let fallback = fonts.families[&FontFamily::Proportional].clone();
-    let mut load = |name: &str, files: &[&str]| -> Vec<String> {
-        for file in files {
-            if let Ok(bytes) = std::fs::read(folder.join(file)) {
-                fonts.font_data.insert(name.to_owned(), FontData::from_owned(bytes).into());
-                return vec![name.to_owned()];
-            }
-        }
-        Vec::new()
+    let load = |files: &[&str]| {
+        files.iter().find_map(|file| std::fs::read(folder.join(file)).ok()).map(FontData::from_owned)
     };
-    let regular = load("segoe", &["segoeui.ttf"]);
-    let semibold = load("segoe-semibold", &["seguisb.ttf", "segoeuib.ttf"]);
-    let symbols = load("segoe-icons", &["SegoeIcons.ttf", "segmdl2.ttf"]);
-    let with_fallback = |first: Vec<String>| [first, fallback.clone()].concat();
-    fonts.families.insert(FontFamily::Proportional, with_fallback(regular));
-    fonts.families.insert(FontFamily::Name("strong".into()), with_fallback(semibold));
-    fonts.families.insert(FontFamily::Name("icons".into()), with_fallback(symbols));
+    [load(&["segoeui.ttf"]), load(&["seguisb.ttf", "segoeuib.ttf"]), load(&["SegoeIcons.ttf", "segmdl2.ttf"])]
+}
+
+/// Linux systems have different fonts, so the app brings its own.
+#[cfg(target_os = "linux")]
+fn font_files() -> [Option<FontData>; 3] {
+    let own = |bytes| Some(FontData::from_static(bytes));
+    [
+        own(include_bytes!("../../assets/linux/Inter-Regular.ttf")),
+        own(include_bytes!("../../assets/linux/Inter-SemiBold.ttf")),
+        own(include_bytes!("../../assets/linux/icons.ttf")),
+    ]
+}
+
+fn fonts() -> FontDefinitions {
+    let mut fonts = FontDefinitions::default();
+    let fallback = fonts.families[&FontFamily::Proportional].clone();
+    let families =
+        [FontFamily::Proportional, FontFamily::Name("strong".into()), FontFamily::Name("icons".into())];
+    for ((family, name), file) in families.into_iter().zip(["regular", "strong", "icons"]).zip(font_files()) {
+        let mut names = fallback.clone();
+        if let Some(data) = file {
+            fonts.font_data.insert(name.to_owned(), data.into());
+            names.insert(0, name.to_owned());
+        }
+        fonts.families.insert(family, names);
+    }
     fonts
 }

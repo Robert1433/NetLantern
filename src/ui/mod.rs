@@ -8,8 +8,9 @@ pub mod theme;
 use crate::actions;
 use crate::history::{Audit, Memory, Store, Summary};
 use crate::model::{Action, Device, Stage};
-use crate::net::{self, Network};
+use crate::net::Network;
 use crate::nmap::Nmap;
+use crate::os;
 use crate::scan::{self, Event, Scan};
 use eframe::egui::{
     self, Align, Align2, Button, CentralPanel, Color32, Frame, Label, Layout, Margin, Panel, RichText, Sense,
@@ -92,7 +93,7 @@ impl App {
             editing: audits::Editing::default(),
             remove_confirmed: false,
             live: false,
-            networks: if options.demo { vec![demo_network()] } else { net::networks() },
+            networks: if options.demo { vec![demo_network()] } else { os::networks() },
             network: 0,
             nmap: None,
             scan: None,
@@ -320,7 +321,7 @@ impl App {
             if self.networks.is_empty() {
                 ui.label("Connect to Wi-Fi or plug in a cable, then try again.");
                 if primary(ui, "Try again", 160.0).clicked() {
-                    self.networks = net::networks();
+                    self.networks = os::networks();
                 }
             } else if primary(ui, "Scan network", 180.0).clicked() {
                 let ctx = ui.ctx().clone();

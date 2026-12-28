@@ -1,8 +1,9 @@
 //! Runs a scan in the background and reports results as they come in.
 
 use crate::model::{Device, Evidence, Stage};
-use crate::net::{self, Network};
+use crate::net::Network;
 use crate::nmap::Nmap;
+use crate::os;
 use crate::probe::{http, ipp, mdns, netbios, ssdp, tv};
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -106,7 +107,7 @@ fn discover(
     // Four independent ways of finding devices; each one catches some that others miss.
     let (hosts, macs, upnp, bonjour) = std::thread::scope(|scope| {
         let hosts = scope.spawn(|| nmap.map(|n| n.discover(&network.cidr(), cancel)));
-        let macs = scope.spawn(|| net::arp_sweep(source, &network.hosts(), cancel));
+        let macs = scope.spawn(|| os::arp_sweep(source, &network.hosts(), cancel));
         let upnp = scope.spawn(move || ssdp::discover(source));
         let bonjour = scope.spawn(move || mdns::discover(source));
         (hosts.join(), macs.join(), upnp.join(), bonjour.join())
@@ -137,7 +138,7 @@ fn discover(
     }
     let own = found.entry(network.ip).or_default();
     own.is_self = true;
-    own.netbios_name = std::env::var("COMPUTERNAME").unwrap_or_default();
+    own.netbios_name = os::host_name();
     for (ip, evidence) in &mut found {
         evidence.is_gateway = network.gateway == Some(*ip);
         if let (Some(mac), Some(nmap)) = (evidence.mac, nmap) {
@@ -162,7 +163,7 @@ fn identify_all(
         // Phones that sleep often miss the first question, so ask the silent
         // addresses once more while the known devices are being identified.
         scope.spawn(|| {
-            for (ip, mac) in net::arp_sweep(network.ip, &missing, cancel) {
+            for (ip, mac) in os::arp_sweep(network.ip, &missing, cancel) {
                 let vendor = nmap.and_then(|n| n.vendor(&mac)).unwrap_or_default().to_owned();
                 let evidence = Evidence { mac: Some(mac), vendor, ..Default::default() };
                 reporter.send(Event::Updated(Device::new(ip, evidence.clone(), Stage::Waiting)));

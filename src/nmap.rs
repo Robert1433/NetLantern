@@ -1,24 +1,20 @@
 //! The bundled Nmap: unpacking it, running it and reading its XML output.
 
 use crate::model::{Evidence, Mac, Port};
+use crate::os;
 use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read};
 use std::net::Ipv4Addr;
-use std::os::windows::io::AsRawHandle;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
-use windows_sys::Win32::Foundation::HANDLE;
-use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
-};
 
+#[cfg(windows)]
 static BUNDLE: &[u8] = include_bytes!("../third_party/nmap/nmap-win32-slim.zip");
+#[cfg(target_os = "linux")]
+static BUNDLE: &[u8] = include_bytes!("../third_party/nmap/nmap-linux-slim.zip");
 pub const VERSION: &str = "7.993";
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Ports that say something about what a home or office device is.
 const PORTS: &str = "21-23,53,80-82,88,111,135,139,443,445,515,548,554,631,873,1400,1883,\
@@ -37,16 +33,15 @@ imap-capabilities,pop3-capabilities,smtp-commands,smb2-security-mode,smb2-time";
 #[derive(Clone)]
 pub struct Nmap {
     dir: PathBuf,
-    /// Npcap is installed, so Nmap can send raw packets.
+    /// Nmap can send raw packets: Npcap is installed, or the app runs as root.
     pub raw: bool,
     vendors: std::sync::Arc<HashMap<String, String>>,
 }
 
 impl Nmap {
-    /// Unpacks Nmap into the user's local app data and checks that it starts.
+    /// Unpacks Nmap into the user's own data folder and checks that it starts.
     pub fn prepare() -> Result<Self, String> {
-        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        let dir = base.join("NetLantern").join(format!("nmap-{VERSION}"));
+        let dir = os::data_dir().join(format!("nmap-{VERSION}"));
         unpack(&dir).map_err(|e| format!("Could not unpack Nmap to {}: {e}", dir.display()))?;
 
         let vendors = std::fs::read(dir.join("nmap-mac-prefixes"))
@@ -54,15 +49,10 @@ impl Nmap {
             .unwrap_or_default();
         let mut nmap = Self { dir, raw: false, vendors: vendors.into() };
         let never = AtomicBool::new(false);
-        nmap.run(&["--version"], &never, Duration::from_secs(20)).map_err(|e| {
-            format!(
-                "The bundled Nmap could not start ({e}). It needs the Microsoft Visual C++ \
-                 Redistributable (x86), which most PCs already have."
-            )
-        })?;
-        nmap.raw = nmap
-            .run(&["--iflist"], &never, Duration::from_secs(20))
-            .is_ok_and(|out| has_capture_device(&out));
+        nmap.run(&["--version"], &never, Duration::from_secs(20))
+            .map_err(|e| format!("The bundled Nmap could not start ({e}). {}", os::NMAP_HINT))?;
+        nmap.raw =
+            nmap.run(&["--iflist"], &never, Duration::from_secs(20)).is_ok_and(|out| os::can_capture(&out));
         Ok(nmap)
     }
 
@@ -149,17 +139,16 @@ impl Nmap {
     }
 
     fn run(&self, args: &[&str], cancel: &AtomicBool, limit: Duration) -> Result<String, String> {
-        let mut child = Command::new(self.dir.join("nmap.exe"))
+        let mut child = os::background(&self.dir.join(os::NMAP_FILE))
             .args(args)
             .current_dir(&self.dir)
             .env("NMAPDIR", &self.dir)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| e.to_string())?;
-        kill_with_app(child.as_raw_handle() as HANDLE);
+        os::tie_to_app(&child);
 
         // Both pipes are drained on their own threads so Nmap can never block on them.
         let mut stdout = child.stdout.take().ok_or("no output pipe")?;
@@ -201,27 +190,6 @@ impl Nmap {
     }
 }
 
-/// Puts the process in a job that Windows ends together with this app, so a
-/// crash or a closed window never leaves Nmap running in the background.
-fn kill_with_app(process: HANDLE) {
-    static JOB: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    let job = *JOB.get_or_init(|| unsafe {
-        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        SetInformationJobObject(
-            job,
-            JobObjectExtendedLimitInformation,
-            (&raw const info).cast(),
-            size_of_val(&info) as u32,
-        );
-        job as usize
-    });
-    unsafe {
-        AssignProcessToJobObject(job as HANDLE, process);
-    }
-}
-
 /// Makes the folder match the bundle: writes files that are missing or differ, and
 /// removes scripts and script data that an earlier version of the app left there.
 fn unpack(dir: &Path) -> std::io::Result<()> {
@@ -246,6 +214,7 @@ fn unpack(dir: &Path) -> std::io::Result<()> {
         }
         std::fs::write(&path, wanted)?;
     }
+    os::make_executable(&dir.join(os::NMAP_FILE))?;
     for folder in ["scripts", "nselib"] {
         prune(&dir.join(folder), &expected)?;
     }
@@ -263,12 +232,6 @@ fn prune(folder: &Path, expected: &HashSet<PathBuf>) -> std::io::Result<()> {
         }
     }
     Ok(())
-}
-
-/// `--iflist` prints a DEV/WINDEVICE table that maps to real capture devices
-/// only when Npcap is present and usable by this user.
-fn has_capture_device(iflist: &str) -> bool {
-    iflist.contains("\\Device\\NPF_")
 }
 
 fn parse_vendors(text: &str) -> HashMap<String, String> {
@@ -408,7 +371,7 @@ mod tests {
     fn bundle_has_nmap_but_not_npcap() {
         let archive = zip::ZipArchive::new(Cursor::new(BUNDLE)).unwrap();
         let names: Vec<String> = archive.file_names().map(str::to_lowercase).collect();
-        assert!(names.iter().any(|n| n == "nmap.exe"));
+        assert!(names.iter().any(|n| n == os::NMAP_FILE));
         assert!(names.iter().any(|n| n == "license"));
         assert!(!names.iter().any(|n| n.contains("npcap") && !n.contains("license")));
     }

@@ -8,10 +8,10 @@ mod history;
 mod model;
 mod net;
 mod nmap;
+mod os;
 mod probe;
 mod scan;
 mod ui;
-mod win;
 
 use eframe::egui;
 
@@ -24,6 +24,15 @@ fn main() -> eframe::Result {
                 cli();
                 return Ok(());
             }
+            "--check" => {
+                // Used by the build server: does the bundled Nmap start on this system?
+                if let Err(e) = nmap::Nmap::prepare() {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+                println!("Nmap {} works", nmap::VERSION);
+                return Ok(());
+            }
             "--demo" => options.demo = true,
             "--light" => options.light = true,
             "--history" => options.history = true,
@@ -34,6 +43,8 @@ fn main() -> eframe::Result {
     }
     let viewport = egui::ViewportBuilder::default()
         .with_title("NetLantern")
+        // Linux desktops find the icon and the menu entry by this name.
+        .with_app_id("netlantern")
         .with_inner_size([1120.0, 760.0])
         .with_min_inner_size([820.0, 520.0])
         .with_icon(icon());
@@ -53,7 +64,7 @@ fn icon() -> egui::IconData {
 /// Scans the first network and prints the result as text (debug builds only
 /// have a console to print to).
 fn cli() {
-    let Some(network) = net::networks().into_iter().next() else {
+    let Some(network) = os::networks().into_iter().next() else {
         println!("No network connection found.");
         return;
     };

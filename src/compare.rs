@@ -71,7 +71,16 @@ pub fn display_name<'a>(device: &'a Device, note: Option<&'a Annotation>) -> &'a
 
 /// Finds the same device in both lists, as positions in them.
 fn pair(before: &[Device], after: &[Device]) -> Vec<(usize, usize)> {
-    let ids = |list: &[Device]| list.iter().map(|d| Identity::of(&d.evidence)).collect::<Vec<_>>();
+    // An audit from a backup knows this PC only by its MAC address.
+    let has_self = |list: &[Device]| list.iter().any(|d| d.evidence.is_self);
+    let both_self = has_self(before) && has_self(after);
+    let ids = |list: &[Device]| {
+        let id = |d: &Device| match d.evidence.mac {
+            Some(mac) if d.evidence.is_self && !both_self => Some(Identity::Mac(mac)),
+            _ => Identity::of(&d.evidence),
+        };
+        list.iter().map(id).collect::<Vec<_>>()
+    };
     let (old_ids, new_ids) = (ids(before), ids(after));
     let count = |list: &[Option<Identity>], id| list.iter().filter(|i| **i == id).count();
     let mut pairs: Vec<(usize, usize)> = Vec::new();

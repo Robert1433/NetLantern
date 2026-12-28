@@ -1,6 +1,7 @@
 //! The window: a list of devices on the left, the selected one on the right.
 
 mod audits;
+mod backup;
 mod compare;
 mod detail;
 mod files;
@@ -59,6 +60,7 @@ pub struct App {
     /// The file dialog to open next, and the one that is open.
     wanted: Option<files::Wanted>,
     dialog: Option<files::Dialog>,
+    backup: backup::Form,
     /// Notes from saved audits, held only while a scan is running.
     memory: Memory,
     /// The audits that notes in the current scan were copied from.
@@ -109,6 +111,7 @@ impl App {
             report: None,
             wanted: None,
             dialog: None,
+            backup: backup::Form::default(),
             memory: Memory::default(),
             origins: BTreeMap::new(),
             unreadable: 0,

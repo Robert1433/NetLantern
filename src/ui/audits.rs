@@ -269,6 +269,7 @@ impl App {
                     );
                     ui.add(Label::new(RichText::new(text).color(p.muted)).wrap());
                 }
+                self.backup_section(ui, p);
             });
         });
         match request {

@@ -71,10 +71,14 @@ Audits are encrypted. Only your user account on this PC can open them:
 
 This also means:
 
-- Copying the files to another PC does not work as a backup, and an audit made on Windows cannot be opened on Linux. Audits are also lost if you reinstall the system or delete the keyring, and can be lost if an administrator resets your Windows password.
+- Copying the files to another PC does not work, and audits are lost if you reinstall the system or delete the keyring. They can also be lost if an administrator resets your Windows password. Make a backup, as described below.
 - Any program running under your account could read them, and so can anyone who uses your unlocked PC. Keep important passwords in a password manager as well.
 
 A copied password stays out of the Windows clipboard history and of clipboard sync. On Linux, NetLantern asks clipboard managers not to keep it, but not all of them listen. It remains on the clipboard until you copy something else.
+
+### Backup
+
+Under **Saved audits**, select **Make a backup**. All audits go into one file, with notes and passwords, locked with a password that you choose (Argon2id and XChaCha20-Poly1305). **Restore a backup** opens it on any PC with NetLantern, Windows or Linux. Restoring never overwrites an audit: it skips what is already there and keeps both versions of an audit that has changed. Without its password, nobody can open the backup, so keep the password somewhere safe.
 
 ## Permission
 

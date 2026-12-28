@@ -82,10 +82,14 @@ Scan only networks that you own or have permission to scan.
 **Linux**
 
 - A 64-bit x86 desktop with X11 or Wayland and glibc 2.35 or newer, such as Ubuntu 22.04, Debian 12 or Fedora 36.
+- FUSE, which most desktops have. Without it, start the app with `./NetLantern-x86_64.AppImage --appimage-extract-and-run`.
+- The usual graphics libraries of a desktop. Small systems, such as Kali in WSL, may lack some. If nothing opens, start the app from a terminal: it lists the missing libraries and, for Debian, Ubuntu and Kali, the command that installs them.
 - To save audits: an unlocked keyring. GNOME and KDE have one.
 - Some buttons use programs that you may need to install: Remmina, KRDC or GNOME Connections for Remote Desktop, and a file manager that opens `smb://` addresses for shared folders.
 
 Not available on Linux: showing your screen on a TV, and guessing the operating system, which would need root.
+
+Linux inside Windows (WSL) normally has its own virtual network, so a scan there does not show the devices in your home. Use the Windows version on such a PC.
 
 ## Privacy
 

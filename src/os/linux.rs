@@ -7,7 +7,7 @@ use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use secret_service::EncryptionType;
 use secret_service::blocking::{Collection, SecretService};
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
@@ -21,6 +21,65 @@ pub const ACCOUNT: &str = "user account";
 pub const SECRET_COPIED: &str = "Password copied. Clipboard managers are asked not to keep it.";
 pub const NMAP_FILE: &str = "nmap";
 pub const NMAP_HINT: &str = "Check that your home folder allows programs to run.";
+pub const WINDOW_HINT: &str = "Check that Mesa or the driver of your graphics card is installed.";
+
+/// System libraries that the window loads once the app runs, with the Debian
+/// package of each. Without them the window code stops with an error that does
+/// not name them.
+const WAYLAND_LIBRARIES: &[(&str, &str)] = &[
+    ("libwayland-client.so.0", "libwayland-client0"),
+    ("libwayland-egl.so.1", "libwayland-egl1"),
+    ("libxkbcommon.so.0", "libxkbcommon0"),
+    ("libEGL.so.1", "libegl1"),
+];
+const X11_LIBRARIES: &[(&str, &str)] = &[
+    ("libX11.so.6", "libx11-6"),
+    ("libX11-xcb.so.1", "libx11-xcb1"),
+    ("libXcursor.so.1", "libxcursor1"),
+    ("libXi.so.6", "libxi6"),
+    ("libxkbcommon.so.0", "libxkbcommon0"),
+    ("libxkbcommon-x11.so.0", "libxkbcommon-x11-0"),
+];
+
+/// Can a window open here? If not, says what to do about it.
+pub fn check_desktop() -> Result<(), String> {
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    // The window code prefers Wayland in the same way.
+    let libraries = if set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET") {
+        WAYLAND_LIBRARIES
+    } else if set("DISPLAY") {
+        X11_LIBRARIES
+    } else {
+        return Err("NetLantern needs a desktop. Start it from a graphical session.".into());
+    };
+    missing_libraries(libraries, can_load)
+}
+
+fn missing_libraries(libraries: &[(&str, &str)], can_load: impl Fn(&str) -> bool) -> Result<(), String> {
+    let (names, packages): (Vec<_>, Vec<_>) =
+        libraries.iter().copied().filter(|(name, _)| !can_load(name)).unzip();
+    if names.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "NetLantern cannot open its window, because these system libraries are missing:\n  {}\n\n\
+        On Debian, Ubuntu and Kali, install them with:\n  sudo apt update && sudo apt install {}\n\n\
+        On other systems, install the packages that contain them.",
+        names.join("\n  "),
+        packages.join(" ")
+    ))
+}
+
+/// Tries the name without a version too, as the window code does.
+fn can_load(library: &str) -> bool {
+    let plain = library.split_inclusive(".so").next().unwrap_or(library);
+    [library, plain].into_iter().any(|name| {
+        let Ok(name) = CString::new(name) else { return false };
+        // SAFETY: the name is a valid C string. The library stays loaded, because
+        // the window needs it next.
+        !unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_LAZY | libc::RTLD_LOCAL) }.is_null()
+    })
+}
 
 /// Where unpacked files and audits go.
 pub fn data_dir() -> PathBuf {
@@ -401,6 +460,20 @@ fn parse_mac(text: &str) -> Option<Mac> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_missing_libraries_and_their_packages() {
+        assert_eq!(missing_libraries(WAYLAND_LIBRARIES, |_| true), Ok(()));
+        let message = missing_libraries(WAYLAND_LIBRARIES, |l| l != "libEGL.so.1").unwrap_err();
+        assert!(message.contains("missing:\n  libEGL.so.1\n\n"), "{message}");
+        assert!(message.contains("sudo apt install libegl1\n"), "{message}");
+    }
+
+    #[test]
+    fn finds_libraries_that_are_there() {
+        assert!(can_load("libc.so.6"));
+        assert!(!can_load("libnetlantern-missing.so.1"));
+    }
 
     #[test]
     fn another_key_opens_nothing() {

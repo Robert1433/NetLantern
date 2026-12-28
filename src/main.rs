@@ -15,14 +15,14 @@ mod ui;
 
 use eframe::egui;
 
-fn main() -> eframe::Result {
+fn main() {
     let mut options = ui::Options::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--cli" => {
                 cli();
-                return Ok(());
+                return;
             }
             "--check" => {
                 // Used by the build server: does the bundled Nmap start on this system?
@@ -31,7 +31,7 @@ fn main() -> eframe::Result {
                     std::process::exit(1);
                 }
                 println!("Nmap {} works", nmap::VERSION);
-                return Ok(());
+                return;
             }
             "--demo" => options.demo = true,
             "--light" => options.light = true,
@@ -41,6 +41,10 @@ fn main() -> eframe::Result {
             _ => eprintln!("Unknown option {arg}"),
         }
     }
+    if let Err(e) = os::check_desktop() {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
     let viewport = egui::ViewportBuilder::default()
         .with_title("NetLantern")
         // Linux desktops find the icon and the menu entry by this name.
@@ -49,7 +53,12 @@ fn main() -> eframe::Result {
         .with_min_inner_size([820.0, 520.0])
         .with_icon(icon());
     let native = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native("NetLantern", native, Box::new(|cc| Ok(Box::new(ui::App::new(cc, options)))))
+    let result =
+        eframe::run_native("NetLantern", native, Box::new(|cc| Ok(Box::new(ui::App::new(cc, options)))));
+    if let Err(e) = result {
+        eprintln!("NetLantern could not open its window. {}\n\nDetails: {e}", os::WINDOW_HINT);
+        std::process::exit(1);
+    }
 }
 
 fn icon() -> egui::IconData {

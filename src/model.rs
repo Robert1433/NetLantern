@@ -313,6 +313,71 @@ pub struct Capability {
     pub action: Option<(String, Action)>,
 }
 
+/// How much a warning matters for security. The first two do not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    /// Ink and toner. These change all the time.
+    Supplies,
+    /// The device needs care, such as a new battery.
+    Upkeep,
+    Low,
+    Medium,
+    High,
+    /// Anyone in the network can take the device over.
+    Critical,
+}
+
+impl Severity {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Supplies => "Supplies",
+            Self::Upkeep => "Upkeep",
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+            Self::Critical => "Critical",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Warning {
+    pub severity: Severity,
+    pub text: String,
+}
+
+impl Warning {
+    pub fn new(severity: Severity, text: impl Into<String>) -> Self {
+        Self { severity, text: text.into() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    AtRisk,
+    NeedsAttention,
+    Good,
+}
+
+impl Level {
+    pub const ALL: [Self; 3] = [Self::AtRisk, Self::NeedsAttention, Self::Good];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AtRisk => "At risk",
+            Self::NeedsAttention => "Needs attention",
+            Self::Good => "Good",
+        }
+    }
+}
+
+/// How safe a device looks from the network, from 0 to 100.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Score {
+    pub value: u8,
+    pub level: Level,
+}
+
 /// Interpretation of the evidence, ready to show.
 #[derive(Clone, Debug)]
 pub struct Report {
@@ -327,7 +392,9 @@ pub struct Report {
     pub remote: (Readiness, String),
     pub capabilities: Vec<Capability>,
     pub facts: Vec<(String, String)>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
+    /// Or why there is none.
+    pub score: Result<Score, &'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

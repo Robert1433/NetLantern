@@ -4,9 +4,9 @@
 
 mod pdf;
 
-use crate::compare::{display_name, security};
+use crate::compare::{display_name, findings};
 use crate::history::{Annotation, Audit, Login, Status};
-use crate::model::{Device, format_mac};
+use crate::model::{Device, Level, Warning, format_mac};
 use crate::os;
 use rust_xlsxwriter::{Color, Format, FormatAlign, Workbook, Worksheet, XlsxError};
 
@@ -37,7 +37,7 @@ struct Content {
 struct Item {
     name: String,
     status: Status,
-    findings: Vec<String>,
+    findings: Vec<Warning>,
     notes: String,
     logins: Vec<Login>,
     device: Device,
@@ -60,7 +60,7 @@ impl Content {
                 Item {
                     name: display_name(&device, note).to_owned(),
                     status: note.map(|n: &Annotation| n.status).unwrap_or_default(),
-                    findings: security(&device).into_iter().map(str::to_owned).collect(),
+                    findings: findings(&device).cloned().collect(),
                     notes: allowed(options.notes).map(|n| n.notes.trim().to_owned()).unwrap_or_default(),
                     logins: allowed(options.logins).map(|n| n.logins.clone()).unwrap_or_default(),
                     device,
@@ -93,12 +93,30 @@ impl Content {
     fn summary(&self) -> Vec<(&'static str, usize)> {
         let mut list = vec![
             ("Devices", self.items.len()),
-            ("Need attention", self.items.iter().filter(|i| i.needs_attention()).count()),
+            ("With findings", self.items.iter().filter(|i| i.needs_attention()).count()),
         ];
         list.extend(Status::ALL.map(|s| (s.label(), self.count(s))));
+        let count = |level: Option<Level>| {
+            let same = |i: &&Item| i.device.report.score.map(|s| s.level).ok() == level;
+            (score_label(level), self.items.iter().filter(same).count())
+        };
+        list.extend(Level::ALL.map(|l| count(Some(l))));
+        list.push(count(None));
         list
     }
 }
+
+fn score_label(level: Option<Level>) -> &'static str {
+    match level {
+        Some(Level::AtRisk) => "Score: at risk",
+        Some(Level::NeedsAttention) => "Score: needs attention",
+        Some(Level::Good) => "Score: good",
+        None => "Without a score",
+    }
+}
+
+/// What a reader has to know about the scores.
+const ABOUT_SCORES: &str = "The network score starts at 100 and drops for every security problem, more for serious ones. It covers only what can be seen from the network, not weak passwords or missing updates.";
 
 /// A file name for the report that every system accepts.
 pub fn file_name(audit: &Audit) -> String {
@@ -136,6 +154,15 @@ fn workbook(content: &Content, options: Options) -> Result<Vec<u8>, XlsxError> {
             &Format::new().set_align(FormatAlign::Left),
         )?;
     }
+    let wrap = Format::new().set_text_wrap().set_align(FormatAlign::Top);
+    let below = content.summary().len() as u32 + 6;
+    sheet.write_with_format(
+        below,
+        0,
+        "About the scores",
+        &Format::new().set_bold().set_align(FormatAlign::Top),
+    )?;
+    sheet.write_with_format(below, 1, ABOUT_SCORES, &wrap)?;
     sheet.set_column_width(0, 24)?.set_column_width(1, 44)?;
 
     let mut columns = vec![
@@ -143,6 +170,8 @@ fn workbook(content: &Content, options: Options) -> Result<Vec<u8>, XlsxError> {
         ("Category", 18),
         ("IP address", 15),
         ("Status", 14),
+        ("Score", 8),
+        ("Level", 16),
         ("Findings", 60),
         ("MAC address", 19),
         ("Network chip by", 24),
@@ -161,7 +190,9 @@ fn workbook(content: &Content, options: Options) -> Result<Vec<u8>, XlsxError> {
             r.kind.label().into(),
             i.device.ip.to_string(),
             i.status.label().into(),
-            i.findings.join("\n"),
+            r.score.map(|s| s.value.to_string()).unwrap_or_default(),
+            r.score.map_or("No score", |s| s.level.label()).into(),
+            i.findings.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join("\n"),
             e.mac.as_ref().map(format_mac).unwrap_or_default(),
             e.vendor.clone(),
             r.model.clone(),
@@ -175,11 +206,13 @@ fn workbook(content: &Content, options: Options) -> Result<Vec<u8>, XlsxError> {
     });
     table(book.add_worksheet().set_name("Devices")?, &columns, rows)?;
 
-    let columns = [("Name", 28), ("IP address", 15), ("Finding", 110)];
-    let rows = content
-        .items
-        .iter()
-        .flat_map(|i| i.findings.iter().map(|f| vec![i.name.clone(), i.device.ip.to_string(), f.clone()]));
+    let columns = [("Name", 28), ("IP address", 15), ("Severity", 12), ("Finding", 110)];
+    let rows = content.items.iter().flat_map(|i| {
+        let line = |w: &Warning| {
+            vec![i.name.clone(), i.device.ip.to_string(), w.severity.label().into(), w.text.clone()]
+        };
+        i.findings.iter().map(line)
+    });
     table(book.add_worksheet().set_name("Findings")?, &columns, rows)?;
 
     let columns =
@@ -230,7 +263,7 @@ fn table(
         last += 1;
         for (at, text) in row.iter().enumerate() {
             match text.parse::<u32>() {
-                Ok(number) if columns[at].0 == "Port" => {
+                Ok(number) if matches!(columns[at].0, "Port" | "Score") => {
                     sheet.write_with_format(last, at as u16, number, &cell)?
                 }
                 // Excel refuses files with longer cells.
@@ -271,6 +304,18 @@ mod tests {
         assert!(full.contains(&secret) && !full.contains("Reception, ground floor"));
         let content = Content::new(&audit, Options::default());
         assert!(content.items.iter().all(|i| i.logins.is_empty()));
+    }
+
+    #[test]
+    fn scores_are_in_the_report() {
+        let audit = crate::demo::audit();
+        let content = Content::new(&audit, Options::default());
+        let summary = content.summary();
+        let scores: usize =
+            summary.iter().filter(|(k, _)| k.to_lowercase().contains("score")).map(|s| s.1).sum();
+        assert_eq!(scores, content.items.len());
+        let text = text_of(excel(&audit, Options::default()).unwrap());
+        assert!(text.contains(ABOUT_SCORES) && text.contains("Needs attention"));
     }
 
     #[test]

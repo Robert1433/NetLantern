@@ -45,6 +45,8 @@ impl App {
                             let text = format!("{} ({})", status.label(), count(status));
                             picked |= ui.selectable_value(&mut self.filter, Some(status), text).clicked();
                         }
+                        ui.separator();
+                        picked |= ui.checkbox(&mut self.by_score, "Lowest score first").clicked();
                         if picked {
                             ui.close();
                         }
@@ -58,24 +60,32 @@ impl App {
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let mut shown = 0;
             let note = |d: &Device| self.audit.annotations.get(&d.ip).filter(|n| !n.is_empty());
-            for kind in Kind::ALL {
+            let mut show = |ui: &mut Ui, title: &str, keep: &dyn Fn(&Device) -> bool, by_score: bool| {
                 let mut group: Vec<&Device> = self
                     .devices
                     .iter()
-                    .filter(|d| d.report.kind == kind && matches(d, note(d), &search))
+                    .filter(|d| keep(d) && matches(d, note(d), &search))
                     .filter(|d| self.filter.is_none_or(|f| f == status_of(&self.audit, d)))
                     .collect();
                 if group.is_empty() {
-                    continue;
+                    return;
                 }
-                group.sort_by_key(|d| d.ip);
+                group.sort_by_key(|d| (d.report.score.map_or(0, |s| s.value) * u8::from(by_score), d.ip));
                 shown += group.len();
                 ui.add_space(8.0);
-                ui.label(RichText::new(kind.label()).font(theme::strong(12.5)).color(p.muted));
+                ui.label(RichText::new(title).font(theme::strong(12.5)).color(p.muted));
                 for device in group {
                     if row(ui, device, note(device), self.selected == Some(device.ip)).clicked() {
                         clicked = Some(device.ip);
                     }
+                }
+            };
+            if self.by_score {
+                show(ui, "Lowest score first", &|d| d.report.score.is_ok(), true);
+                show(ui, "Without a score", &|d| d.report.score.is_err(), false);
+            } else {
+                for kind in Kind::ALL {
+                    show(ui, kind.label(), &|d| d.report.kind == kind, false);
                 }
             }
             if shown == 0 {
@@ -121,6 +131,9 @@ fn row(ui: &mut Ui, device: &Device, note: Option<&Annotation>, selected: bool) 
         if status != Status::Open {
             text += &format!(", {}", status.label());
         }
+        if let Ok(score) = r.score {
+            text += &format!(", network score {}, {}", score.value, score.level.label());
+        }
         egui::WidgetInfo::selected(egui::Role::Button, true, selected, text)
     });
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -143,8 +156,28 @@ fn row(ui: &mut Ui, device: &Device, note: Option<&Annotation>, selected: bool) 
         let spot = egui::Rect::from_center_size(rect.right_center() - vec2(20.0, 0.0), vec2(16.0, 16.0));
         egui::Spinner::new().size(16.0).color(p.muted).paint_at(ui, spot);
         right -= 24.0;
-    } else if !r.warnings.is_empty() {
-        icon_text(ui, rect.right_center() - vec2(20.0, 0.0), icon::WARNING, 14.0, p.alert);
+    } else if let Ok(score) = r.score {
+        let area = egui::Rect::from_center_size(rect.right_center() - vec2(24.0, 0.0), vec2(34.0, 22.0));
+        let color = p.level(score.level);
+        ui.painter().rect_stroke(
+            area,
+            6.0,
+            egui::Stroke::new(1.0, color.gamma_multiply(0.6)),
+            egui::StrokeKind::Inside,
+        );
+        ui.painter().text(
+            area.center(),
+            egui::Align2::CENTER_CENTER,
+            score.value.to_string(),
+            theme::strong(12.5),
+            color,
+        );
+        right -= 36.0;
+    }
+    // The score says nothing about ink or batteries, and some devices have none.
+    let unscored = |w: &crate::model::Warning| r.score.is_err() || crate::score::points(w.severity) == 0;
+    if device.stage == Stage::Done && r.warnings.iter().any(unscored) {
+        icon_text(ui, egui::pos2(right - 8.0, rect.center().y), icon::WARNING, 14.0, p.alert);
         right -= 24.0;
     }
 

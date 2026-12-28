@@ -93,6 +93,8 @@ pub struct App {
     search: String,
     /// Show only the devices with this status.
     filter: Option<Status>,
+    /// One list with the lowest score first, in place of the categories.
+    by_score: bool,
     problem: Option<String>,
     toast: Option<(String, Instant)>,
     screenshot: Option<std::path::PathBuf>,
@@ -140,6 +142,7 @@ impl App {
             selected: None,
             search: String::new(),
             filter: None,
+            by_score: false,
             problem: None,
             toast: None,
             screenshot: options.screenshot,

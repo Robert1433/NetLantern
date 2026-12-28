@@ -3,8 +3,9 @@
 use super::theme::{self, Palette, icon, palette};
 use super::{App, icon_text, notifier};
 use crate::compare::display_name;
-use crate::model::{Action, Capability, Device, Readiness, Stage, Supply};
+use crate::model::{Action, Capability, Device, Level, Readiness, Severity, Stage, Supply};
 use crate::scan;
+use crate::score::{self, points};
 use eframe::egui::{
     self, Align, Button, Color32, Frame, Grid, Label, Layout, Margin, RichText, ScrollArea, Sense, Stroke,
     Ui, vec2,
@@ -29,6 +30,7 @@ impl App {
                 self.header(ui, p, device);
                 ui.add_space(16.0);
                 remote(ui, p, device);
+                network_score(ui, p, device);
                 self.notes(ui, p, device);
                 section(ui, p, "What you can do");
                 if device.report.capabilities.is_empty() {
@@ -49,11 +51,11 @@ impl App {
                     section(ui, p, "Ink and toner");
                     supplies.iter().for_each(|s| supply(ui, p, s));
                 }
-                if !device.report.warnings.is_empty() {
+                // The others stand next to the score they lower.
+                let mut care = device.report.warnings.iter().filter(|w| points(w.severity) == 0).peekable();
+                if care.peek().is_some() {
                     section(ui, p, "Worth checking");
-                    for w in &device.report.warnings {
-                        note(ui, p, icon::WARNING, p.alert, w);
-                    }
+                    care.for_each(|w| note(ui, p, icon::WARNING, p.alert, &w.text));
                 }
                 section(ui, p, "Details");
                 details(ui, p, device);
@@ -177,6 +179,60 @@ fn capability_row(ui: &mut Ui, p: Palette, c: &Capability) -> Option<Action> {
         });
     });
     clicked
+}
+
+/// The score and everything that lowered it.
+fn network_score(ui: &mut Ui, p: Palette, device: &Device) {
+    let muted = |ui: &mut Ui, text: &str| {
+        ui.add(Label::new(RichText::new(text).small().color(p.muted)).wrap());
+    };
+    section(ui, p, "Network score");
+    Frame::new().fill(p.panel).corner_radius(12).inner_margin(Margin::symmetric(16, 14)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if device.stage != Stage::Done {
+            ui.label(RichText::new("Still checking this device.").color(p.muted));
+            return;
+        }
+        match device.report.score {
+            Ok(score) => {
+                let color = p.level(score.level);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(score.value.to_string()).font(theme::strong(28.0)).color(color));
+                    ui.label(RichText::new("of 100").color(p.muted));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(score.level.label()).font(theme::strong(15.0)).color(color));
+                });
+            }
+            Err(why) => {
+                ui.add(Label::new(RichText::new(format!("No score. {why}")).color(p.text)).wrap());
+            }
+        }
+        let mut problems: Vec<_> = device.report.warnings.iter().filter(|w| points(w.severity) > 0).collect();
+        problems.sort_by_key(|w| std::cmp::Reverse(w.severity));
+        for w in &problems {
+            ui.add_space(4.0);
+            ui.horizontal_top(|ui| {
+                let color = p.level(match w.severity {
+                    Severity::Critical => Level::AtRisk,
+                    _ => Level::NeedsAttention,
+                });
+                let cost = RichText::new(format!("−{}", points(w.severity))).font(theme::strong(14.0));
+                ui.allocate_ui_with_layout(vec2(34.0, 20.0), Layout::left_to_right(Align::Min), |ui| {
+                    ui.set_width(34.0);
+                    ui.label(cost.color(color));
+                });
+                ui.add(Label::new(RichText::new(&w.text).color(p.text)).wrap());
+            });
+        }
+        if device.report.score.is_ok() && problems.is_empty() {
+            ui.label(RichText::new("Nothing was found that lowers it.").color(p.text));
+        }
+        ui.add_space(4.0);
+        if let Some(remark) = score::remark(&device.evidence) {
+            muted(ui, remark);
+        }
+        muted(ui, "Covers only what can be seen from the network, not weak passwords or missing updates.");
+    });
 }
 
 fn note(ui: &mut Ui, p: Palette, glyph: &str, color: Color32, text: &str) {

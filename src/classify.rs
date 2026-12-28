@@ -2,7 +2,7 @@
 //! what can be done with it, and what deserves attention.
 
 use crate::model::*;
-use crate::os;
+use crate::{os, score};
 use std::net::Ipv4Addr;
 
 /// Advice differs between the systems this app runs on.
@@ -13,6 +13,7 @@ pub fn interpret(ip: Ipv4Addr, e: &Evidence, chosen: Option<Kind>) -> Report {
     let (guess, reasons) = classify(e);
     let kind = chosen.unwrap_or(guess);
     let platform = tv_platform(e);
+    let warnings = warnings(e);
     Report {
         kind,
         guess,
@@ -22,7 +23,8 @@ pub fn interpret(ip: Ipv4Addr, e: &Evidence, chosen: Option<Kind>) -> Report {
         remote: remote(ip, e, kind, platform),
         capabilities: capabilities(ip, e, kind, platform),
         facts: facts(ip, e),
-        warnings: warnings(e),
+        score: score::rate(e, &warnings),
+        warnings,
     }
 }
 
@@ -1129,21 +1131,35 @@ fn windows_version(version: &str) -> String {
     }
 }
 
-fn warnings(e: &Evidence) -> Vec<String> {
-    let mut w = Vec::new();
+/// Collects warnings together with how much each one matters.
+#[derive(Default)]
+struct Warnings(Vec<Warning>);
+
+impl Warnings {
+    fn push(&mut self, severity: Severity, text: impl Into<String>) {
+        self.0.push(Warning::new(severity, text));
+    }
+}
+
+fn warnings(e: &Evidence) -> Vec<Warning> {
+    let mut w = Warnings::default();
     if e.has_port(23) || e.has_port(2323) {
         w.push(
-            "Telnet is on. It sends passwords unencrypted; switch it off if you do not use it.".to_owned(),
+            Severity::High,
+            "Telnet is on. It sends passwords unencrypted; switch it off if you do not use it.",
         );
     }
     if e.has_port(5555) {
         w.push(
-            "Android debugging (ADB) may be open to the network. Switch it off in the developer options."
-                .to_owned(),
+            Severity::High,
+            "Android debugging (ADB) may be open to the network. Switch it off in the developer options.",
         );
     }
     if e.host_scripts.iter().any(|(id, out)| id == "smb-protocols" && out.contains("SMBv1")) {
-        w.push("It still accepts SMBv1, an old and unsafe file sharing version.".to_owned());
+        w.push(
+            Severity::High,
+            "It still accepts SMBv1, an old and unsafe file sharing version. Switch it off.",
+        );
     }
     if e.ports
         .iter()
@@ -1151,42 +1167,43 @@ fn warnings(e: &Evidence) -> Vec<String> {
         .any(|out| out.lines().any(|l| l.trim().starts_with("None")))
     {
         w.push(
-            "VNC accepts connections without a password. Anyone on this network can control it.".to_owned(),
+            Severity::Critical,
+            "VNC accepts connections without a password. Anyone on this network can control it.",
         );
     }
     if e.has_port(21) {
-        w.push("FTP is on. It sends passwords unencrypted.".to_owned());
+        w.push(Severity::Medium, "FTP is on. It sends passwords unencrypted; use SFTP if you can.");
     }
-    w.extend(encryption_warnings(e, os::now()));
-    w.extend(open_service_warnings(e));
+    w.0.extend(encryption_warnings(e, os::now()));
+    w.0.extend(open_service_warnings(e));
     if !e.is_self && e.has_port(7547) && e.is_gateway {
-        w.push("The router's remote management port (TR-069) is open. Providers use it; it should not be reachable from the internet.".to_owned());
+        w.push(Severity::Low, "The router's remote management port (TR-069) is open. Providers use it; it should not be reachable from the internet.");
     }
     if let Some(u) = e.snmp.as_ref().and_then(|s| s.ups.as_ref()) {
         if u.replace {
-            w.push("The UPS asks for a new battery.".to_owned());
+            w.push(Severity::Upkeep, "The UPS asks for a new battery.");
         }
         if u.low {
-            w.push("The battery of the UPS is almost empty or has a fault.".to_owned());
+            w.push(Severity::Upkeep, "The battery of the UPS is almost empty or has a fault.");
         }
         if u.on_battery {
-            w.push("The UPS was running on battery when it was checked.".to_owned());
+            w.push(Severity::Upkeep, "The UPS was running on battery when it was checked.");
         }
     }
     if e.snmp.as_ref().is_some_and(|s| s.common_code) {
-        w.push("Its SNMP access code is one that everyone tries first. Choose another one, or switch SNMP off if nobody uses it.".to_owned());
+        w.push(Severity::High, "Its SNMP access code is one that everyone tries first. Choose another one, or switch SNMP off if nobody uses it.");
     }
     for s in e.supplies().iter().filter(|s| s.percent.is_some_and(|n| n <= 10)) {
-        w.push(format!("{} is low ({}%).", s.name, s.percent.unwrap_or(0)));
+        w.push(Severity::Supplies, format!("{} is low ({}%).", s.name, s.percent.unwrap_or(0)));
     }
-    w
+    w.0
 }
 
 /// How long before its end a certificate is worth a warning.
 const CERTIFICATE_NOTICE: u64 = 30 * 24 * 3600;
 
-fn encryption_warnings(e: &Evidence, now: u64) -> Vec<String> {
-    let mut w = Vec::new();
+fn encryption_warnings(e: &Evidence, now: u64) -> Vec<Warning> {
+    let mut w = Warnings::default();
     // Many devices use one certificate on several ports.
     let is_tv = tv_platform(e).is_some();
     let mut expired: Vec<(&str, Vec<u16>)> = Vec::new();
@@ -1217,35 +1234,49 @@ fn encryption_warnings(e: &Evidence, now: u64) -> Vec<String> {
     }
     for (end, ports) in expired {
         let day = end.split('T').next().unwrap_or(end);
-        let verb = if seconds(end).is_some_and(|s| s < now) { "expired" } else { "expires" };
-        w.push(format!("The security certificate on {} {verb} on {day}.", port_list(&ports)));
+        let over = seconds(end).is_some_and(|s| s < now);
+        let (verb, severity) = if over { ("expired", Severity::Medium) } else { ("expires", Severity::Low) };
+        w.push(
+            severity,
+            format!("The security certificate on {} {verb} on {day}. Renew it.", port_list(&ports)),
+        );
     }
     for (problem, ports) in weak {
-        w.push(format!("The security certificate on {} has {problem}.", port_list(&ports)));
+        w.push(
+            Severity::Medium,
+            format!("The security certificate on {} has {problem}. Replace it.", port_list(&ports)),
+        );
     }
     let with = |id: &str, text: &str| -> Vec<u16> {
         e.ports.iter().filter(|p| p.script(id).is_some_and(|o| o.contains(text))).map(|p| p.number).collect()
     };
     let sslv2 = with("sslv2", "SSLv2 supported");
     if !sslv2.is_empty() {
-        w.push(format!("SSLv2 is accepted on {}. This old encryption can be broken.", port_list(&sslv2)));
+        w.push(
+            Severity::High,
+            format!(
+                "SSLv2 is accepted on {}. This old encryption can be broken; switch it off.",
+                port_list(&sslv2)
+            ),
+        );
     }
     let sshv1 = with("sshv1", "supports SSHv1");
     if !sshv1.is_empty() {
-        w.push(format!("SSH version 1 is accepted on {}. Allow only version 2.", port_list(&sshv1)));
-    }
-    if e.host_scripts.iter().any(|(id, out)| id == "smb2-security-mode" && out.contains("not required")) {
         w.push(
-            "File sharing does not insist on signed messages (SMB signing). Companies should require it, because it stops attackers from posing as a user."
-                .to_owned(),
+            Severity::High,
+            format!("SSH version 1 is accepted on {}. Allow only version 2.", port_list(&sshv1)),
         );
     }
-    w
+    if e.host_scripts.iter().any(|(id, out)| id == "smb2-security-mode" && out.contains("not required")) {
+        w.push(Severity::Low,
+            "File sharing does not insist on signed messages (SMB signing). Companies should require it, because it stops attackers from posing as a user.");
+    }
+    w.0
 }
 
 /// Services that rarely should be open to a whole network.
-fn open_service_warnings(e: &Evidence) -> Vec<String> {
-    let mut w = Vec::new();
+fn open_service_warnings(e: &Evidence) -> Vec<Warning> {
+    let mut w = Warnings::default();
     for p in e.ports.iter().filter(|p| p.confirmed) {
         let database = match (p.service.as_str(), p.number) {
             ("mysql", _) => "MySQL or MariaDB",
@@ -1254,17 +1285,17 @@ fn open_service_warnings(e: &Evidence) -> Vec<String> {
             ("mongodb", _) => "MongoDB",
             ("redis", _) => "Redis",
             ("docker", 2375) => {
-                w.push("Docker can be controlled over the network without encryption (port 2375). Anyone who reaches it may take over this computer.".to_owned());
+                w.push(Severity::Critical, "Docker can be controlled over the network without encryption (port 2375). Anyone who reaches it may take over this computer.");
                 continue;
             }
             _ => continue,
         };
-        w.push(format!(
+        w.push(Severity::High, format!(
             "A database ({database}) accepts connections from the network on port {}. Limit it to the computers that need it.",
             p.number
         ));
     }
-    w
+    w.0
 }
 
 /// Finds `name: value` in the output of a script.
@@ -1341,11 +1372,21 @@ mod tests {
         assert_eq!(
             encryption_warnings(&e, 1_900_000_000),
             [
-                "The security certificate on ports 443, 8443 expired on 2025-02-08.",
-                "The security certificate on port 9443 expires on 2030-04-01.",
-                "The security certificate on port 443 has a short 1024-bit key.",
-                "The security certificate on port 443 has an outdated SHA1 signature.",
+                (
+                    Severity::Medium,
+                    "The security certificate on ports 443, 8443 expired on 2025-02-08. Renew it."
+                ),
+                (Severity::Low, "The security certificate on port 9443 expires on 2030-04-01. Renew it."),
+                (
+                    Severity::Medium,
+                    "The security certificate on port 443 has a short 1024-bit key. Replace it."
+                ),
+                (
+                    Severity::Medium,
+                    "The security certificate on port 443 has an outdated SHA1 signature. Replace it."
+                ),
             ]
+            .map(|(severity, text)| Warning::new(severity, text))
         );
         let made_by_itself = e.ports[0].scripts[0].1.replace("=ca", "=x");
         e.ports.truncate(1);
@@ -1361,6 +1402,18 @@ mod tests {
         assert_eq!(encryption_warnings(&e, 0).len(), 3);
         e.host_scripts = signing("Message signing enabled and required");
         assert_eq!(encryption_warnings(&e, 0).len(), 2);
+    }
+
+    #[test]
+    fn open_doors_lower_the_score() {
+        let mut e = Evidence { ports: vec![port(80, "http")], ..Default::default() };
+        let score = |e: &Evidence| interpret(IP, e, None).score.unwrap().value;
+        assert_eq!(score(&e), 100);
+        e.ports.push(port(23, "telnet"));
+        assert_eq!(score(&e), 75);
+        let vnc = "\n  Protocol version: 3.8\n  Security types: \n    None (1)";
+        e.ports.push(Port { scripts: vec![("vnc-info".into(), vnc.into())], ..port(5900, "vnc") });
+        assert_eq!(score(&e), 5);
     }
 
     #[test]
@@ -1397,7 +1450,7 @@ mod tests {
         assert_eq!(r.model, "Example Jet");
         assert!(has(&r, &Action::PrinterSettings));
         assert!(has(&r, &Action::OpenUrl("http://192.0.2.20/".into())));
-        assert_eq!(r.warnings, ["Black is low (5%)."]);
+        assert_eq!(r.warnings, [Warning::new(Severity::Supplies, "Black is low (5%).")]);
     }
 
     #[test]

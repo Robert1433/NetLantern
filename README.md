@@ -40,6 +40,27 @@ It also points out things worth checking, such as Telnet, VNC without a password
 
 A home network usually takes less than a minute. Phones that are asleep may appear only after another scan. **Scan deeper** checks the 1000 most common ports of one device and takes longer.
 
+### Network score
+
+![A camera with a low score and the problems that lowered it](docs/score.png)
+
+Every device gets a score from 0 to 100 for how safe it looks from the network. It starts at 100 and drops for every problem, and the device's page shows what lowered it.
+
+| Problem | Points | Examples |
+| --- | --- | --- |
+| Critical | −70 | VNC without a password, Docker open to the network |
+| High | −25 | Telnet, SMBv1, SSLv2, an open database, a well-known SNMP code |
+| Medium | −10 | FTP, an expired or weak certificate |
+| Low | −5 | File sharing without required signing, a certificate that ends soon |
+
+80 or more is good, 50 to 79 needs attention, and less than 50 is at risk. To see the worst devices first, open the list above the devices and tick **Lowest score first**.
+
+- The points are NetLantern's own judgement, not a standard.
+- The score covers only what can be seen from the network. It knows nothing about weak passwords or missing updates, and it does not look for known vulnerabilities (CVEs).
+- Remote Desktop, SSH and shared folders do not lower it by themselves, because many networks need them.
+- A device that shows nothing gets no score, because silence does not mean that it is safe.
+- Certificates are judged by today's date, also in older audits.
+
 ### More details over SNMP
 
 Many switches, printers and UPSes tell more to those who know their SNMP access code, also called "community". Open **Read more over SNMP** at the bottom of a device's page, type the code and select **Read**. NetLantern never tries codes on its own. The code is saved with your notes, but the next audit does not use it until you select **Read** again. NetLantern reads SNMP versions 1 and 2c, which send the code unencrypted; version 3 is not supported.
@@ -61,15 +82,15 @@ Behind a router, less is visible: MAC addresses and the names that devices annou
 
 ## Keep an audit
 
-![Notes and a login for a device](docs/notes.png)
+![Notes and an audit status for a device](docs/notes.png)
 
 - **Your notes.** Give any device your own name, a description and as many logins as you need.
 - **Category.** NetLantern shows why it put a device in a category. If it is wrong, pick the right one from the list. The actions change to match.
 - **Status.** Mark each device as checked, with a problem, or solved, and show only the ones that are left. A new audit starts from zero, but a problem stays marked until you solve it.
 - **Audit name.** Select **Save this audit**, or just write a note, and the scan is saved. Change its name above the device list.
 - **Saved audits.** Open, rename or delete earlier audits. Changes are saved as you type.
-- **Report.** Select **Report** next to a saved audit to get a PDF or an Excel workbook you can hand over. It lists what needs attention and every device with its details. Usernames and passwords are left out unless you ask for them, because the file is not encrypted.
-- **Compare.** Select **Compare** next to a saved audit to see what changed since an earlier one: new and missing devices, opened and closed ports, new versions and new security problems.
+- **Report.** Select **Report** next to a saved audit to get a PDF or an Excel workbook you can hand over. It lists what needs attention and every device with its details and score. Usernames and passwords are left out unless you ask for them, because the file is not encrypted.
+- **Compare.** Select **Compare** next to a saved audit to see what changed since an earlier one: new and missing devices, opened and closed ports, new versions, new security problems and changed scores.
 
 Each scan is a separate audit. When a new scan finds a device that you already have notes for, NetLantern copies the latest notes, category and logins to it and shows which audit they come from. Earlier audits stay as they were. The new audit is saved once you change something or select **Save this audit**.
 

@@ -1188,9 +1188,15 @@ const CERTIFICATE_NOTICE: u64 = 30 * 24 * 3600;
 fn encryption_warnings(e: &Evidence, now: u64) -> Vec<String> {
     let mut w = Vec::new();
     // Many devices use one certificate on several ports.
+    let is_tv = tv_platform(e).is_some();
     let mut expired: Vec<(&str, Vec<u16>)> = Vec::new();
     let mut weak: Vec<(String, Vec<u16>)> = Vec::new();
     for p in &e.ports {
+        // TVs and Cast devices talk to their own apps this way. Their certificates are
+        // short-lived or old by design, and nobody can change them.
+        if is_tv || matches!(p.number, 8009 | 1926) {
+            continue;
+        }
         let Some(text) = p.script("ssl-cert") else { continue };
         if let Some(end) = field(text, "Not valid after")
             && seconds(end).is_some_and(|s| s < now + CERTIFICATE_NOTICE)
@@ -1203,7 +1209,9 @@ fn encryption_warnings(e: &Evidence, now: u64) -> Vec<String> {
         if let Some(bits) = bits.filter(|b| rsa && *b < 2048) {
             group(&mut weak, format!("a short {bits}-bit key"), p.number);
         }
-        if let Some(old) = ["md5", "sha1"].into_iter().find(|s| signature.contains(s)) {
+        // Nobody relies on the signature of a certificate that a device made for itself.
+        let own = field(text, "Issuer") == field(text, "Subject");
+        if let Some(old) = ["md5", "sha1"].into_iter().find(|s| !own && signature.contains(s)) {
             group(&mut weak, format!("an outdated {} signature", old.to_uppercase()), p.number);
         }
     }
@@ -1316,7 +1324,7 @@ mod tests {
     fn old_encryption_is_reported() {
         let certificate = |number, end: &str, bits, signature: &str| {
             let text = format!(
-                "Subject: commonName=x\nNot valid before: 2020-01-01T00:00:00\nNot valid after:  {end}\nPublic Key type: rsa\nPublic Key bits: {bits}\nSignature Algorithm: {signature}"
+                "Subject: commonName=x\nIssuer: commonName=ca\nNot valid before: 2020-01-01T00:00:00\nNot valid after:  {end}\nPublic Key type: rsa\nPublic Key bits: {bits}\nSignature Algorithm: {signature}"
             );
             Port { scripts: vec![("ssl-cert".into(), text)], ..port(number, "https") }
         };
@@ -1339,6 +1347,12 @@ mod tests {
                 "The security certificate on port 443 has an outdated SHA1 signature.",
             ]
         );
+        let made_by_itself = e.ports[0].scripts[0].1.replace("=ca", "=x");
+        e.ports.truncate(1);
+        e.ports[0].scripts[0].1 = made_by_itself;
+        assert_eq!(encryption_warnings(&e, 1_900_000_000).len(), 2);
+        e.ports[0].number = 8009;
+        assert!(encryption_warnings(&e, 1_900_000_000).is_empty());
         e.ports = vec![port(443, "https"), port(22, "ssh")];
         e.ports[0].scripts.push(("sslv2".into(), "\n  SSLv2 supported\n  ciphers: none".into()));
         e.ports[1].scripts.push(("sshv1".into(), "Server supports SSHv1".into()));

@@ -4,6 +4,9 @@
 use crate::model::*;
 use std::net::Ipv4Addr;
 
+/// Advice differs between the systems this app runs on.
+const WINDOWS: bool = cfg!(windows);
+
 /// `chosen` is the user's own category, which also decides what is offered.
 pub fn interpret(ip: Ipv4Addr, e: &Evidence, chosen: Option<Kind>) -> Report {
     let (guess, reasons) = classify(e);
@@ -584,6 +587,8 @@ fn remote(ip: Ipv4Addr, e: &Evidence, kind: Kind, platform: Option<TvPlatform>) 
     if e.is_self {
         return if e.has_port(3389) {
             verdict(Ready, "Yes, other devices can reach this PC with Remote Desktop.")
+        } else if e.has_port(22) {
+            verdict(Ready, "Yes, other devices can open a text terminal on this PC (SSH).")
         } else {
             verdict(No, "This is your PC. Remote Desktop is off, so others cannot control it.")
         };
@@ -691,7 +696,7 @@ fn capabilities(ip: Ipv4Addr, e: &Evidence, kind: Kind, platform: Option<TvPlatf
     if e.mdns_service("_airplay._tcp").is_some() && kind != Kind::Computer {
         add(Ready, "Send media with AirPlay", "Works from iPhone, iPad and Mac.".into(), None);
     }
-    if platform.is_some_and(|p| {
+    let miracast = platform.is_some_and(|p| {
         matches!(
             p,
             TvPlatform::Samsung
@@ -701,7 +706,9 @@ fn capabilities(ip: Ipv4Addr, e: &Evidence, kind: Kind, platform: Option<TvPlatf
                 | TvPlatform::Philips
                 | TvPlatform::Sony
         )
-    }) {
+    });
+    // Linux has no common way to do this.
+    if miracast && WINDOWS {
         add(
             NeedsSetup,
             "Show this PC's screen on it",
@@ -716,20 +723,22 @@ fn capabilities(ip: Ipv4Addr, e: &Evidence, kind: Kind, platform: Option<TvPlatf
         || (e.has_port(631) && kind == Kind::Printer);
     if can_print {
         let driverless = e.has_port(631);
-        let detail = if driverless {
-            "Add it in Windows. It supports driverless printing, so no download is needed."
+        let place = if WINDOWS { "Windows" } else { "your printer settings" };
+        let driver = if driverless {
+            "It supports driverless printing, so no download is needed."
         } else {
-            "Add it in Windows. You may need the maker's driver."
+            "You may need the maker's driver."
         };
-        add(Ready, "Print from this PC", detail.into(), Some(("Add printer", Action::PrinterSettings)));
+        let detail = format!("Add it in {place}. {driver}");
+        add(Ready, "Print from this PC", detail, Some(("Add printer", Action::PrinterSettings)));
     }
     if e.mdns_service("_uscan._tcp").is_some() || e.mdns_service("_scanner._tcp").is_some() {
-        add(
-            Ready,
-            "Scan documents",
-            "It has a network scanner. Use the Windows Scan app after adding the printer.".into(),
-            None,
-        );
+        let app = if WINDOWS {
+            "Use the Windows Scan app after adding the printer."
+        } else {
+            "Use a scanning app such as Document Scanner or Skanpage."
+        };
+        add(Ready, "Scan documents", format!("It has a network scanner. {app}"), None);
     }
 
     for (url, title) in web_pages(ip, e).into_iter().take(4) {
@@ -798,7 +807,12 @@ fn capabilities(ip: Ipv4Addr, e: &Evidence, kind: Kind, platform: Option<TvPlatf
         add(
             NeedsSetup,
             "Play on this PC",
-            "Install PS Remote Play and sign in with the same PlayStation account.".into(),
+            if WINDOWS {
+                "Install PS Remote Play and sign in with the same PlayStation account."
+            } else {
+                "PS Remote Play is not made for Linux. Chiaki is a free app that can do the same."
+            }
+            .into(),
             None,
         );
     }
@@ -825,7 +839,9 @@ fn capabilities(ip: Ipv4Addr, e: &Evidence, kind: Kind, platform: Option<TvPlatf
         add(NeedsSetup, "Control it from an app", detail.into(), None);
     }
     if kind == Kind::Phone {
-        let how = if e.has_port(62078) || e.vendor.contains("Apple") {
+        let how = if !WINDOWS {
+            "Install KDE Connect or LocalSend on both devices."
+        } else if e.has_port(62078) || e.vendor.contains("Apple") {
             "It is an Apple device: use iCloud for Windows, or the Phone Link app for calls and messages."
         } else {
             "On Android, use Quick Share for Windows or the Phone Link app. On iPhone, use iCloud for Windows."
@@ -895,7 +911,7 @@ fn facts(ip: Ipv4Addr, e: &Evidence) -> Vec<(String, String)> {
         add("MAC address", format!("{}{note}", format_mac(&mac)));
     }
     add("Network chip by", e.vendor.clone());
-    add("Windows name", e.netbios_name.clone());
+    add(if e.is_self { "Computer name" } else { "Windows name" }, e.netbios_name.clone());
     add("Workgroup", e.netbios_group.clone());
     add("Network name", if e.dns_name.is_empty() { e.mdns_host.clone() } else { e.dns_name.clone() });
     add("Windows version", windows_version(&script_value(e, "rdp-ntlm-info", "Product_Version")));

@@ -4,7 +4,7 @@
 //! the inside of a network.
 
 use crate::model::{Device, Evidence, Kind, Mac, Stage};
-use crate::win;
+use crate::os;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -78,7 +78,7 @@ pub struct Audit {
 
 impl Audit {
     pub fn new(network: String) -> Self {
-        Self { format: FORMAT, network, scanned: win::now(), ..Default::default() }
+        Self { format: FORMAT, network, scanned: os::now(), ..Default::default() }
     }
 
     pub fn is_saved(&self) -> bool {
@@ -86,7 +86,7 @@ impl Audit {
     }
 
     pub fn default_name(&self) -> String {
-        format!("Audit {}", win::local_time(self.scanned))
+        format!("Audit {}", os::local_time(self.scanned))
     }
 
     /// The name to show; never empty.
@@ -193,10 +193,9 @@ pub struct Store {
 impl Store {
     /// `NETLANTERN_AUDITS` can point to another folder, for example in tests.
     pub fn open() -> Self {
-        let dir = std::env::var_os("NETLANTERN_AUDITS").map(PathBuf::from).unwrap_or_else(|| {
-            let base = std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from);
-            base.join("NetLantern").join("audits")
-        });
+        let dir = std::env::var_os("NETLANTERN_AUDITS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| os::data_dir().join("audits"));
         Self { dir, temporary: false }
     }
 
@@ -215,15 +214,17 @@ impl Store {
 
     /// Saves the audit and gives it an id when it has none yet.
     pub fn save(&self, audit: &mut Audit) -> Result<(), String> {
-        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&self.dir)
+            .and_then(|()| os::make_private(&self.dir))
+            .map_err(|e| e.to_string())?;
         if audit.id.is_empty() {
-            let base = win::now();
+            let base = os::now();
             // Two audits in the same second still get different files.
             audit.id =
                 (0..).map(|n| format!("{base}-{n}")).find(|id| !self.path(id).exists()).unwrap_or_default();
         }
         let json = serde_json::to_vec(audit).map_err(|e| e.to_string())?;
-        let encrypted = win::encrypt(&json)?;
+        let encrypted = os::encrypt(&json)?;
         // Write next to the old file first, so a crash never leaves half an audit.
         let partial = self.dir.join(format!("{}.partial", audit.id));
         std::fs::write(&partial, encrypted)
@@ -234,7 +235,7 @@ impl Store {
     pub fn load(&self, id: &str) -> Result<Audit, String> {
         let bytes = std::fs::read(self.path(id)).map_err(|e| e.to_string())?;
         let mut audit: Audit =
-            serde_json::from_slice(&win::decrypt(&bytes)?).map_err(|e| format!("damaged file: {e}"))?;
+            serde_json::from_slice(&os::decrypt(&bytes)?).map_err(|e| format!("damaged file: {e}"))?;
         if audit.format > FORMAT {
             return Err("it was saved by a newer version of NetLantern".into());
         }

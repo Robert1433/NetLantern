@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=NetLantern
+Comment=See the devices on your network and what you can do with them
+Exec=netlantern
+Icon=netlantern
+Terminal=false
+Categories=Network;System;
+Keywords=scanner;nmap;devices;printer;
+StartupWMClass=netlantern

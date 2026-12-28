@@ -5,11 +5,15 @@ NetLantern uses the Nmap Security Scanner (https://nmap.org/), version 7.993.
 | File | Contents |
 | --- | --- |
 | `nmap-win32-slim.zip` | The official Windows build, reduced to what NetLantern needs. It is built into the exe. |
+| `nmap-linux-slim.zip` | A Linux build made from the source below, reduced in the same way. It is built into the Linux app. |
+| `musl-COPYRIGHT.txt` | The licence of the C library inside the Linux build. |
 | `nmap-7.993.tar.bz2` | The complete, unmodified source code from nmap.org. |
 
 ## What was changed
 
-The programs and libraries are the unmodified official files. These parts were left out:
+On Windows, the programs and libraries are the unmodified official files. The Linux program is compiled from the unmodified source, with everything it needs inside it (musl, OpenSSL and zlib from Alpine Linux). It has no SSH library, because only scripts that log in use one.
+
+These parts were left out:
 
 - Npcap, because its licence does not allow redistribution
 - Zenmap, Ncat, Nping and Ndiff, because NetLantern does not use them
@@ -21,7 +25,9 @@ The programs and libraries are the unmodified official files. These parts were l
 
 ## Rebuild it
 
-`scripts/bundle-nmap.ps1` downloads the official installer, checks its SHA-256 and creates the archive again. It needs 7-Zip.
+`scripts/bundle-nmap.ps1` downloads the official installer, checks its SHA-256 and creates the Windows archive again. It needs 7-Zip.
+
+`scripts/bundle-nmap-linux.sh` checks the source, compiles it in Alpine Linux and creates the Linux archive.
 
 | Download | SHA-256 |
 | --- | --- |

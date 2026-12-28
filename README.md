@@ -1,6 +1,6 @@
 # NetLantern
 
-NetLantern shows every device on your network and tells you what you can do with it. It is a small Windows app written in Rust, with [Nmap](https://nmap.org/) built in, so there is nothing else to install.
+NetLantern shows every device on your network and tells you what you can do with it. It is a small app for Windows and Linux, written in Rust, with [Nmap](https://nmap.org/) built in, so there is nothing else to install.
 
 ![A printer in NetLantern, with room for notes and a list of actions](docs/printer.png)
 
@@ -8,11 +8,11 @@ NetLantern shows every device on your network and tells you what you can do with
 
 ## What it tells you
 
-For each device, NetLantern answers "Can I control it remotely?" and lists what is possible, with a button where Windows can do it straight away.
+For each device, NetLantern answers "Can I control it remotely?" and lists what is possible, with a button where your system can do it straight away.
 
 | Device | What you see |
 | --- | --- |
-| Printer | Model, status, ink or toner levels, loaded paper, how to add it to Windows, its web page |
+| Printer | Model, status, ink or toner levels, loaded paper, how to add it to your computer, its web page |
 | TV or streaming player | Whether you can control it, which phone app to use, casting, AirPlay, switching it on |
 | Computer | Whether Remote Desktop, VNC, SSH or shared folders are available |
 | Router | Its settings page |
@@ -26,7 +26,13 @@ It also points out things worth checking, such as Telnet, old file sharing versi
 
 ## Get started
 
-1. Build `NetLantern.exe` as described below.
+1. Get the file for your system from [Releases](https://github.com/Robert1433/NetLantern/releases), or build it as described below. On Linux, allow it to run first:
+
+   ```sh
+   chmod +x NetLantern-x86_64.AppImage
+   ./NetLantern-x86_64.AppImage
+   ```
+
 2. Open it and select **Scan network**.
 3. Choose a device from the list.
 
@@ -47,26 +53,43 @@ Devices are recognised by their MAC address, not by their IP address, because ma
 
 A saved audit shows the devices as they were at the time of the scan.
 
-Audits are encrypted with Windows data protection (DPAPI) in `%LOCALAPPDATA%\NetLantern\audits`. Only your Windows account on this PC can open them, which also means:
+Audits are encrypted. Only your user account on this PC can open them:
 
-- Copying the files to another PC does not work as a backup. They are also lost if you reinstall Windows, and can be lost if an administrator resets your password.
+| | Folder | Protected by |
+| --- | --- | --- |
+| Windows | `%LOCALAPPDATA%\NetLantern\audits` | Windows data protection (DPAPI) |
+| Linux | `~/.local/share/netlantern/audits` | XChaCha20-Poly1305, with a key in your keyring (GNOME Keyring, KWallet or another Secret Service) |
+
+This also means:
+
+- Copying the files to another PC does not work as a backup, and an audit made on Windows cannot be opened on Linux. Audits are also lost if you reinstall the system or delete the keyring, and can be lost if an administrator resets your Windows password.
 - Any program running under your account could read them, and so can anyone who uses your unlocked PC. Keep important passwords in a password manager as well.
 
-A copied password stays out of the Windows clipboard history and of clipboard sync, but remains on the clipboard until you copy something else.
+A copied password stays out of the Windows clipboard history and of clipboard sync. On Linux, NetLantern asks clipboard managers not to keep it, but not all of them listen. It remains on the clipboard until you copy something else.
 
 ## Permission
 
 Scan only networks that you own or have permission to scan.
 
-### Requirements
+## Requirements
+
+**Windows**
 
 - Windows 10 or 11, 64-bit.
 - The Microsoft Visual C++ Redistributable (x86), which the bundled Nmap needs. Most PCs already have it. If yours does not, NetLantern tells you.
 - [Npcap](https://npcap.com/) is optional. Its licence does not allow it to be included here. With it, a deeper scan can also guess the operating system.
 
+**Linux**
+
+- A 64-bit x86 desktop with X11 or Wayland and glibc 2.35 or newer, such as Ubuntu 22.04, Debian 12 or Fedora 36.
+- To save audits: an unlocked keyring. GNOME and KDE have one.
+- Some buttons use programs that you may need to install: Remmina, KRDC or GNOME Connections for Remote Desktop, and a file manager that opens `smb://` addresses for shared folders.
+
+Not available on Linux: showing your screen on a TV, and guessing the operating system, which would need root.
+
 ## Privacy
 
-NetLantern has no telemetry, no account and no server. It talks only to devices on your own network. Results disappear when you close the app, unless you save the audit or write a note. The only files it writes are the unpacked copy of Nmap and your encrypted audits, both in `%LOCALAPPDATA%\NetLantern`.
+NetLantern has no telemetry, no account and no server. It talks only to devices on your own network. Results disappear when you close the app, unless you save the audit or write a note. The only files it writes are the unpacked copy of Nmap and your encrypted audits, both in the folder shown above.
 
 ## How it works
 
@@ -78,14 +101,27 @@ NetLantern only reads what devices tell every visitor. It never tries to log in,
 
 ## Build
 
-You need [Rust](https://rustup.rs/) and the Visual Studio Build Tools with the Windows SDK.
+You need [Rust](https://rustup.rs/).
+
+**Windows:** also install the Visual Studio Build Tools with the Windows SDK.
 
 ```powershell
 rustup target add x86_64-pc-windows-msvc
 ./scripts/build-release.ps1
 ```
 
-The result is `dist/NetLantern.exe`. The script also removes local folder names from the exe.
+The result is `dist/NetLantern.exe`.
+
+**Linux:** use Ubuntu 22.04, because the app does not start on systems older than the one it was built on.
+
+```sh
+sudo apt install build-essential curl squashfs-tools
+./scripts/build-linux.sh
+```
+
+The result is `dist/NetLantern-x86_64.AppImage`.
+
+Both scripts also remove local folder names from the program.
 
 To try the interface without scanning, run:
 
@@ -95,6 +131,6 @@ To try the interface without scanning, run:
 
 ## Licence
 
-NetLantern is distributed under the [Nmap Public Source License](LICENSE), because it includes and runs Nmap. See [`third_party/nmap`](third_party/nmap/README.md) for what is bundled and where its source code is.
+NetLantern is distributed under the [Nmap Public Source License](LICENSE), because it includes and runs Nmap. The Linux version also includes the [Inter](https://rsms.me/inter/) font and icons from [Phosphor](https://phosphoricons.com/), whose licences are in [`assets/linux`](assets/linux). See [`third_party/nmap`](third_party/nmap/README.md) for what is bundled and where its source code is.
 
 NetLantern is an independent project. It is not affiliated with or endorsed by the Nmap Project.

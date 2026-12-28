@@ -18,3 +18,20 @@ jobs:
       - run: cargo test --locked --target x86_64-pc-windows-msvc
       - run: ./scripts/build-release.ps1
         shell: pwsh
+
+  linux:
+    # The oldest supported system, because the app does not start on older ones.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup component add clippy
+      - run: sudo apt-get install -y --no-install-recommends squashfs-tools
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: ./scripts/build-linux.sh
+      # The app without a window, and the bundled Nmap, have to start here too.
+      - run: ./dist/NetLantern-x86_64.AppImage --appimage-extract-and-run --check
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NetLantern-x86_64.AppImage
+          path: dist/NetLantern-x86_64.AppImage

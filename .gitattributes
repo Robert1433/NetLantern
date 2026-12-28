@@ -5,3 +5,4 @@
 *.zip binary
 *.bz2 binary
 LICENSE -text
+*.ttf binary

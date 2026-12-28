@@ -43,6 +43,13 @@ pub const NMAP_FILE: &str = "nmap.exe";
 pub const NMAP_HINT: &str =
     "It needs the Microsoft Visual C++ Redistributable (x86), which most PCs already have.";
 
+pub const WINDOW_HINT: &str = "Update your graphics driver, then try again.";
+
+/// Windows always has what a window needs.
+pub fn check_desktop() -> Result<(), String> {
+    Ok(())
+}
+
 /// Where unpacked files and audits go.
 pub fn data_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("NetLantern")

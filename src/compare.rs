@@ -1,7 +1,7 @@
 //! What changed between two audits.
 
 use crate::history::{Annotation, Audit, Identity};
-use crate::model::{Device, Evidence, Kind};
+use crate::model::{Device, Kind, Severity, Warning};
 use crate::nmap;
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
@@ -118,13 +118,23 @@ fn changes(old: &Device, new: &Device) -> Vec<Change> {
         }
         device
     };
+    let shown = (old.report.score, new.report.score);
     let (old, new) = (&usual(old), &usual(new));
     let mut list = Vec::new();
     let mut add = |text: String, alert| list.push(Change { text, alert });
     let (a, b) = (&old.evidence, &new.evidence);
     let checked = !a.unfinished && !b.unfinished;
     if checked {
-        let (then, now) = (security(old), security(new));
+        if let (Ok(then), Ok(now)) = (old.report.score, new.report.score)
+            && then != now
+        {
+            // The scans can differ in depth, and then the scores on the pages do too.
+            let part = shown != (old.report.score, new.report.score);
+            let part = if part { ", counting only what both scans checked" } else { "" };
+            add(format!("Network score: {} (was {}){part}", now.value, then.value), now.value < then.value);
+        }
+        let texts = |d| findings(d).map(|w| w.text.as_str()).collect::<Vec<_>>();
+        let (then, now) = (texts(old), texts(new));
         now.iter().filter(|w| !then.contains(w)).for_each(|w| add(format!("New: {w}"), true));
         then.iter().filter(|w| !now.contains(w)).for_each(|w| add(format!("No longer: {w}"), false));
     }
@@ -178,17 +188,15 @@ fn usual_part(device: &Device, deep: bool, coverage: u8) -> Device {
     part
 }
 
-/// Warnings about security. Ink levels change all the time and say nothing here.
-pub fn security(device: &Device) -> Vec<&str> {
-    let is_ink =
-        |e: &Evidence, w: &str| e.supplies().iter().any(|s| !s.name.is_empty() && w.starts_with(&s.name));
-    device.report.warnings.iter().map(String::as_str).filter(|w| !is_ink(&device.evidence, w)).collect()
+/// What was found on a device. Ink levels change all the time and say nothing here.
+pub fn findings(device: &Device) -> impl Iterator<Item = &Warning> {
+    device.report.warnings.iter().filter(|w| w.severity != Severity::Supplies)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Port, Stage};
+    use crate::model::{Evidence, Port, Stage};
 
     fn port(number: u16, product: &str) -> Port {
         Port { number, service: "x".into(), product: product.into(), confirmed: true, ..Default::default() }
@@ -225,9 +233,11 @@ mod tests {
         // Another device took over address 6.
         assert_eq!((c.added.len(), c.removed.len(), c.same), (1, 1, 1));
         assert_eq!(c.changed.len(), 1);
-        assert!(c.changed[0].1[0].alert && c.changed[0].1[0].text.starts_with("New: Telnet is on"));
+        assert!(c.changed[0].1[..2].iter().all(|c| c.alert));
+        assert_eq!(texts(&c)[0], "Network score: 75 (was 100)");
+        assert!(texts(&c)[1].starts_with("New: Telnet is on"));
         assert_eq!(
-            texts(&c)[1..],
+            texts(&c)[2..],
             [
                 "Its address is now 192.0.2.9 (was 192.0.2.5)",
                 "Port 22: OpenSSH 9 (was OpenSSH 8)",
@@ -271,6 +281,18 @@ mod tests {
         let mut later = old;
         later.evidence.coverage = 1;
         assert_eq!(compare(&audit(&[later]), &audit(&[new])).changed.len(), 1);
+    }
+
+    #[test]
+    fn scores_are_compared_on_what_both_scans_checked() {
+        let old = device(5, Some(1), vec![port(80, ""), port(23, "")]);
+        let mut e = Evidence { mac: old.evidence.mac, deep: true, ..Default::default() };
+        e.ports = vec![port(80, ""), Port { service: "redis".into(), ..port(7777, "") }];
+        let deep = Device::new(old.ip, e, Stage::Done);
+        assert_eq!(deep.report.score.unwrap().value, 75);
+        let c = compare(&audit(&[old]), &audit(&[deep]));
+        assert_eq!(texts(&c)[0], "Network score: 100 (was 75), counting only what both scans checked");
+        assert!(!c.changed[0].1[0].alert);
     }
 
     #[test]

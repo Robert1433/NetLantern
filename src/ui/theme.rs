@@ -1,6 +1,6 @@
 //! Colours, fonts and icons.
 
-use crate::model::{Kind, Readiness};
+use crate::model::{Kind, Level, Readiness};
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Theme,
 };
@@ -19,6 +19,7 @@ pub struct Palette {
     pub on_glow: Color32,
     pub ready: Color32,
     pub setup: Color32,
+    pub caution: Color32,
     pub alert: Color32,
 }
 
@@ -38,6 +39,7 @@ const NIGHT: Palette = Palette {
     on_glow: rgb(0x2B1C02),
     ready: rgb(0x5CC99A),
     setup: rgb(0x7DB8EC),
+    caution: rgb(0xE6C364),
     alert: rgb(0xF08C78),
 };
 
@@ -53,6 +55,7 @@ const DAY: Palette = Palette {
     on_glow: rgb(0x2B1C02),
     ready: rgb(0x147A50),
     setup: rgb(0x1F66A8),
+    caution: rgb(0x7F5C00),
     alert: rgb(0xB23A22),
 };
 
@@ -61,6 +64,14 @@ pub fn palette(ui: &egui::Ui) -> Palette {
 }
 
 impl Palette {
+    pub fn level(&self, level: Level) -> Color32 {
+        match level {
+            Level::AtRisk => self.alert,
+            Level::NeedsAttention => self.caution,
+            Level::Good => self.ready,
+        }
+    }
+
     pub fn readiness(&self, r: Readiness) -> (Color32, &'static str, &'static str) {
         match r {
             Readiness::Ready => (self.ready, icon::CHECK, "Ready"),

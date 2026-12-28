@@ -14,6 +14,7 @@ mod os;
 mod probe;
 mod report;
 mod scan;
+mod score;
 mod ui;
 mod watch;
 
@@ -108,7 +109,11 @@ fn cli() {
                     println!("    port {} {} {}", p.number, p.service, p.describe());
                 }
                 for w in &r.warnings {
-                    println!("    ! {w}");
+                    println!("    ! [{:?}] {}", w.severity, w.text);
+                }
+                match r.score {
+                    Ok(s) => println!("    score: {} ({})", s.value, s.level.label()),
+                    Err(why) => println!("    score: none. {why}"),
                 }
             }
             scan::Event::Updated(_) | scan::Event::Snmp(_) => {}

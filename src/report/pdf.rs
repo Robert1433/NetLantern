@@ -1,8 +1,9 @@
 //! Lays the report out on A4 pages.
 
-use super::{Content, Item, Options};
+use super::{ABOUT_SCORES, Content, Item, Options};
 use crate::history::{Audit, Status};
-use crate::os;
+use crate::model::Level;
+use crate::{os, score};
 use krilla::Document;
 use krilla::color::rgb;
 use krilla::geom::{PathBuilder, Point, Rect};
@@ -78,19 +79,28 @@ impl Layout {
         for (name, value) in content.summary() {
             self.pair(name, &value.to_string(), INK);
         }
+        self.y += 6.0;
+        self.text(0.0, 9.5, Regular, MUTED, ABOUT_SCORES);
 
         self.heading("What needs attention");
         let mut any = false;
-        for item in content.items.iter().filter(|i| i.needs_attention()) {
+        let mut urgent: Vec<&Item> = content.items.iter().filter(|i| i.needs_attention()).collect();
+        urgent.sort_by_key(|i| i.device.report.score.map_or(101, |s| s.value));
+        for item in urgent {
             any = true;
             self.space(32.0);
             self.text(0.0, 10.5, Strong, INK, &format!("{}  ·  {}", item.name, item.device.ip));
+            if let Ok(score) = item.device.report.score {
+                let text =
+                    format!("Network score {} of 100, {}", score.value, score.level.label().to_lowercase());
+                self.text(12.0, 9.5, Regular, MUTED, &text);
+            }
             if item.status == Status::Problem {
                 let text = if item.notes.is_empty() { "Marked as a problem" } else { &item.notes };
                 self.text(12.0, 9.5, Regular, INK, text);
             }
             for finding in &item.findings {
-                self.text(12.0, 9.5, Regular, ALERT, finding);
+                self.text(12.0, 9.5, Regular, ALERT, &finding.text);
             }
             self.y += 6.0;
         }
@@ -104,6 +114,8 @@ impl Layout {
             );
         }
 
+        // Room for the first device too, or the heading would stand alone.
+        self.space(260.0);
         self.heading("Devices");
         for item in &content.items {
             // A device that would be split goes to the next page, if it fits there.
@@ -130,6 +142,20 @@ impl Layout {
         self.y += 3.0;
         let color = if item.status == Status::Problem { ALERT } else { INK };
         self.pair("Audit status", item.status.label(), color);
+        match r.score {
+            Ok(s) => {
+                let color = if s.level == Level::AtRisk { ALERT } else { INK };
+                self.pair(
+                    "Network score",
+                    &format!("{} of 100, {}", s.value, s.level.label().to_lowercase()),
+                    color,
+                );
+                if let Some(remark) = score::remark(e) {
+                    self.pair("", remark, MUTED);
+                }
+            }
+            Err(why) => self.pair("Network score", &format!("None. {why}"), INK),
+        }
         if !item.notes.is_empty() {
             self.pair("Description", &item.notes, INK);
         }
@@ -145,7 +171,7 @@ impl Layout {
             self.pair("Login", &text.join(", "), INK);
         }
         for finding in &item.findings {
-            self.pair("Finding", finding, ALERT);
+            self.pair("Finding", &finding.text, ALERT);
         }
         let ports: Vec<String> = e
             .ports

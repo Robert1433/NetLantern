@@ -25,6 +25,9 @@ pub fn devices() -> Vec<Device> {
     let mut windows = port(135, "msrpc", "Microsoft Windows RPC");
     windows.os_type = "Windows".into();
     let supply = |name: &str, percent| Supply { name: name.into(), percent: Some(percent) };
+    let certificate = "Subject: commonName=camera\nIssuer: commonName=camera\nPublic Key type: rsa\nPublic Key bits: 1024\nNot valid after:  2021-05-01T00:00:00";
+    let mut old_certificate = port(443, "https", "");
+    old_certificate.scripts.push(("ssl-cert".into(), certificate.into()));
     let list: Vec<(u8, &str, Evidence)> = vec![
         (
             1,
@@ -180,6 +183,10 @@ pub fn devices() -> Vec<Device> {
                     port(445, "microsoft-ds", "Samba"),
                     titled(5000, "Synology DiskStation"),
                 ],
+                host_scripts: vec![
+                    ("smb-protocols".into(), "\n  dialects: \n    NT LM 0.12 (SMBv1) [dangerous]".into()),
+                    ("smb2-security-mode".into(), "Message signing enabled but not required".into()),
+                ],
                 ..Default::default()
             },
         ),
@@ -191,7 +198,9 @@ pub fn devices() -> Vec<Device> {
                 ports: vec![
                     titled(80, "IP camera"),
                     port(554, "rtsp", ""),
+                    port(21, "ftp", "vsftpd"),
                     port(23, "telnet", "BusyBox telnetd"),
+                    old_certificate,
                 ],
                 ..Default::default()
             },
@@ -210,6 +219,7 @@ pub fn devices() -> Vec<Device> {
     list.into_iter()
         .map(|(host, vendor, mut evidence)| {
             evidence.vendor = vendor.into();
+            evidence.coverage = crate::nmap::COVERAGE;
             evidence.mac = Some([0x00, 0x00, 0x5E, 0x00, 0x53, host]);
             Device::new(Ipv4Addr::new(192, 0, 2, host), evidence, Stage::Done)
         })

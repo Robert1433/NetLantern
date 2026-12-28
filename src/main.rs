@@ -56,7 +56,7 @@ fn main() {
         // Linux desktops find the icon and the menu entry by this name.
         .with_app_id("netlantern")
         .with_inner_size([1120.0, 760.0])
-        .with_min_inner_size([820.0, 520.0])
+        .with_min_inner_size([860.0, 520.0])
         .with_icon(icon());
     let native = eframe::NativeOptions { viewport, ..Default::default() };
     let result =

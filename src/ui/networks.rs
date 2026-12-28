@@ -39,7 +39,7 @@ impl App {
             0 => "Choose a network".to_owned(),
             // Some adapters have long names, and the top bar is short.
             1 => match label(&chosen) {
-                long if long.chars().count() > 36 => chosen[0].cidr(),
+                long if long.chars().count() > 30 => chosen[0].cidr(),
                 label => label,
             },
             n => format!("{n} networks"),

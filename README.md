@@ -121,7 +121,7 @@ Linux inside Windows (WSL) normally has its own virtual network, so a scan there
 
 ## Privacy
 
-NetLantern has no telemetry, no account and no server. It talks only to devices on your own network. To learn their names, it asks a name server (DNS) only if that server has a private address, such as the one of a company; that server or your router may pass a question on. Versions up to 0.2.0 asked every name server of the PC, so a public one could see which local addresses were in use. Results disappear when you close the app, unless you save the audit or write a note. The only files it writes on its own are the unpacked copy of Nmap and your encrypted audits, both in the folder shown above. Reports go where you save them, and they are not encrypted.
+NetLantern has no telemetry, no account and no server. It talks only to devices in the networks you choose. To learn their names, it asks a name server (DNS) only if that server has a private address, such as the one of a company; that server or your router may pass a question on. Versions up to 0.2.0 asked every name server of the PC, so a public one could see which local addresses were in use. Results disappear when you close the app, unless you save the audit or write a note. The only files it writes on its own are the unpacked copy of Nmap and your encrypted audits, both in the folder shown above. Reports and backups go where you save them; reports are not encrypted, backups are.
 
 ## How it works
 

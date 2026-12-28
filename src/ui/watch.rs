@@ -33,8 +33,8 @@ impl App {
         let text = match (self.watching.newcomers.len(), &self.watching.watch) {
             (0, None) => RichText::new("Watch"),
             (0, Some(_)) => RichText::new("Watching").color(p.glow),
-            (1, _) => RichText::new("1 unknown device").color(p.alert),
-            (n, _) => RichText::new(format!("{n} unknown devices")).color(p.alert),
+            (1, _) => RichText::new("1 unknown").color(p.alert),
+            (n, _) => RichText::new(format!("{n} unknown")).color(p.alert),
         };
         let button = ui.add(Button::new(text).min_size(vec2(80.0, 36.0)));
         Popup::from_toggle_button_response(&button)

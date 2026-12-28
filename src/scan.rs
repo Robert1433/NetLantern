@@ -1,10 +1,10 @@
 //! Runs a scan in the background and reports results as they come in.
 
-use crate::model::{Device, Evidence, Stage};
+use crate::model::{Device, Evidence, SnmpInfo, Stage};
 use crate::net::Network;
 use crate::nmap::{self, Nmap};
 use crate::os;
-use crate::probe::{http, ipp, mdns, netbios, ssdp, tv};
+use crate::probe::{http, ipp, mdns, netbios, snmp, ssdp, tv};
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -22,6 +22,8 @@ pub enum Event {
     Found(Vec<Device>),
     Updated(Device),
     Problem(String),
+    /// The answer to `snmp`.
+    Snmp(Result<SnmpInfo, String>),
     Finished,
 }
 
@@ -97,6 +99,13 @@ pub fn deep(device: &Device, nmap: Nmap, notify: Notify) -> Scan {
             Err(e) => reporter.send(Event::Problem(format!("Deep scan of {ip}: {e}"))),
         }
         reporter.send(Event::Updated(Device::new(ip, evidence, Stage::Done)));
+    })
+}
+
+/// Asks one device over SNMP, with the access code from the user.
+pub fn snmp(ip: Ipv4Addr, code: String, notify: Notify) -> Scan {
+    start(notify, move |reporter, cancel| {
+        reporter.send(Event::Snmp(snmp::read((ip, 161).into(), &code, cancel)));
     })
 }
 

@@ -68,6 +68,14 @@ impl Content {
             })
             .collect();
         items.iter_mut().for_each(|i| i.logins.retain(|l| !l.is_empty()));
+        if options.logins {
+            for item in &mut items {
+                let code = audit.annotations.get(&item.device.ip).map(|n| n.snmp_code.clone());
+                if let Some(password) = code.filter(|c| !c.is_empty()) {
+                    item.logins.push(Login { purpose: "SNMP".into(), password, ..Default::default() });
+                }
+            }
+        }
         items.sort_by_key(|i| i.device.ip);
         Self {
             title: audit.title(),

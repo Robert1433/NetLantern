@@ -72,6 +72,20 @@ fn classify(e: &Evidence) -> (Kind, Vec<String>) {
     if e.printer.is_some() {
         v.add(Kind::Printer, 100, "Answers printer status questions");
     }
+    if let Some(s) = &e.snmp {
+        if s.ups.is_some() {
+            v.add(Kind::Ups, 150, "Tells the state of its battery");
+        }
+        if !s.supplies.is_empty() {
+            v.add(Kind::Printer, 100, "Tells how much ink or toner is left");
+        }
+        if s.ports.len() >= 5 {
+            v.add(Kind::Switch, 60, format!("Has {} network ports", s.ports.len()));
+        }
+        if s.description.contains("Windows") {
+            v.add(Kind::Computer, 40, "Runs Windows");
+        }
+    }
     if let Some(p) = tv_platform(e) {
         let streamer =
             matches!(p, TvPlatform::Chromecast | TvPlatform::Roku | TvPlatform::AppleTv | TvPlatform::FireTv);
@@ -192,6 +206,7 @@ fn by_words(e: &Evidence, v: &mut Votes) {
                 .flat_map(|u| [u.friendly_name.clone(), u.model_name.clone(), u.manufacturer.clone()]),
         )
         .chain(e.mdns.iter().filter_map(|s| s.get("md").map(str::to_owned)))
+        .chain(e.snmp.iter().flat_map(|s| [s.name.clone(), s.description.clone()]))
         .chain(e.ports.iter().flat_map(|p| {
             [Some(p.product.as_str()), p.script("http-title")]
                 .into_iter()
@@ -601,6 +616,7 @@ fn name(e: &Evidence, kind: Kind) -> String {
         .chain(e.upnp.iter().map(|u| u.friendly_name.as_str()))
         .chain([
             e.netbios_name.as_str(),
+            e.snmp.as_ref().map_or("", |s| s.name.as_str()),
             rdp_name.as_str(),
             e.mdns_host.as_str(),
             short_dns(&e.dns_name),
@@ -670,6 +686,7 @@ fn model(e: &Evidence) -> String {
             mdns("_airplay._tcp", "model"),
             mdns("_hap._tcp", "md"),
             mdns("_device-info._tcp", "model"),
+            e.snmp.as_ref().and_then(|s| s.ups.as_ref()).map_or("", |u| u.model.as_str()),
         ]),
     )
 }
@@ -1048,6 +1065,27 @@ fn facts(ip: Ipv4Addr, e: &Evidence) -> Vec<(String, String)> {
         add("Paper loaded", p.paper.join(", "));
         add("Location", p.location.clone());
     }
+    if let Some(s) = &e.snmp {
+        if let Some(u) = &s.ups {
+            let state = if u.on_battery { "Running on battery" } else { "Running on mains power" };
+            add("Power", state.to_owned());
+            add("Battery charge", u.charge.map(|n| format!("{n}%")).unwrap_or_default());
+            add("Battery lasts", u.minutes.map(minutes).unwrap_or_default());
+            add("Load", u.load.map(|n| format!("{n}%")).unwrap_or_default());
+            add("Temperature", u.temperature.map(|n| format!("{n} °C")).unwrap_or_default());
+        }
+        add("Description", s.description.clone());
+        add("Location", s.location.clone());
+        add("Contact", s.contact.clone());
+        add(
+            "Running for",
+            s.uptime.map(|n| minutes(u32::try_from(n / 60).unwrap_or(u32::MAX))).unwrap_or_default(),
+        );
+        if !s.ports.is_empty() {
+            let used = s.ports.iter().filter(|p| p.up).count();
+            add("Network ports", format!("{used} of {} in use", s.ports.len()));
+        }
+    }
     if let Some(tv) = &e.tv {
         add("TV system", tv.os.clone());
     }
@@ -1070,6 +1108,16 @@ fn facts(ip: Ipv4Addr, e: &Evidence) -> Vec<(String, String)> {
         }
     }
     facts
+}
+
+fn minutes(n: u32) -> String {
+    let with = |n: u32, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    match n {
+        0..60 => with(n, "minute"),
+        60..1440 if n.is_multiple_of(60) => with(n / 60, "hour"),
+        60..1440 => format!("{}, {}", with(n / 60, "hour"), with(n % 60, "minute")),
+        _ => with(n / 1440, "day"),
+    }
 }
 
 fn windows_version(version: &str) -> String {
@@ -1114,10 +1162,22 @@ fn warnings(e: &Evidence) -> Vec<String> {
     if !e.is_self && e.has_port(7547) && e.is_gateway {
         w.push("The router's remote management port (TR-069) is open. Providers use it; it should not be reachable from the internet.".to_owned());
     }
-    if let Some(p) = &e.printer {
-        for s in p.supplies.iter().filter(|s| s.percent.is_some_and(|n| n <= 10)) {
-            w.push(format!("{} is low ({}%).", s.name, s.percent.unwrap_or(0)));
+    if let Some(u) = e.snmp.as_ref().and_then(|s| s.ups.as_ref()) {
+        if u.replace {
+            w.push("The UPS asks for a new battery.".to_owned());
         }
+        if u.low {
+            w.push("The battery of the UPS is almost empty or has a fault.".to_owned());
+        }
+        if u.on_battery {
+            w.push("The UPS was running on battery when it was checked.".to_owned());
+        }
+    }
+    if e.snmp.as_ref().is_some_and(|s| s.common_code) {
+        w.push("Its SNMP access code is one that everyone tries first. Choose another one, or switch SNMP off if nobody uses it.".to_owned());
+    }
+    for s in e.supplies().iter().filter(|s| s.percent.is_some_and(|n| n <= 10)) {
+        w.push(format!("{} is low ({}%).", s.name, s.percent.unwrap_or(0)));
     }
     w
 }

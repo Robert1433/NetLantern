@@ -15,8 +15,9 @@ For each device, NetLantern answers "Can I control it remotely?" and lists what 
 | Printer | Model, status, ink or toner levels, loaded paper, how to add it to your computer, its web page |
 | TV or streaming player | Whether you can control it, which phone app to use, casting, AirPlay, switching it on |
 | Computer | Whether Remote Desktop, VNC, SSH or shared folders are available |
-| Router, firewall, switch or access point | Its settings page |
-| UPS or IP phone | Its settings page |
+| Router, firewall, switch or access point | Its settings page and, over SNMP, which ports are in use |
+| UPS | Its settings page and, over SNMP, battery charge, remaining time, load, and whether it needs a new battery |
+| IP phone | Its settings page |
 | Camera | Its web page and the address of its video stream |
 | Server or NAS | Web page, SSH and shared folders |
 | Smart home device | Its web page, and whether it supports HomeKit or Matter |
@@ -38,6 +39,10 @@ It also points out things worth checking, such as Telnet, VNC without a password
 3. Choose a device from the list.
 
 A home network usually takes less than a minute. Phones that are asleep may appear only after another scan. **Scan deeper** checks the 1000 most common ports of one device and takes longer.
+
+### More details over SNMP
+
+Many switches, printers and UPSes tell more to those who know their SNMP access code, also called "community". Open **Read more over SNMP** at the bottom of a device's page, type the code and select **Read**. NetLantern never tries codes on its own. The code is saved with your notes, but the next audit does not use it until you select **Read** again. NetLantern reads SNMP versions 1 and 2c, which send the code unencrypted; version 3 is not supported.
 
 ## Keep an audit
 
@@ -97,7 +102,7 @@ Linux inside Windows (WSL) normally has its own virtual network, so a scan there
 
 ## Privacy
 
-NetLantern has no telemetry, no account and no server. It talks only to devices on your own network. To learn their names, it asks a name server (DNS) only if that server has a private address, such as the one of a company; that server or your router may pass a question on. Versions up to 0.2.0 asked every name server of the PC, so a public one could see which local addresses were in use. Results disappear when you close the app, unless you save the audit or write a note. The only files it writes are the unpacked copy of Nmap and your encrypted audits, both in the folder shown above.
+NetLantern has no telemetry, no account and no server. It talks only to devices on your own network. To learn their names, it asks a name server (DNS) only if that server has a private address, such as the one of a company; that server or your router may pass a question on. Versions up to 0.2.0 asked every name server of the PC, so a public one could see which local addresses were in use. Results disappear when you close the app, unless you save the audit or write a note. The only files it writes on its own are the unpacked copy of Nmap and your encrypted audits, both in the folder shown above. Reports go where you save them, and they are not encrypted.
 
 ## How it works
 
@@ -105,7 +110,7 @@ NetLantern has no telemetry, no account and no server. It talks only to devices 
 2. **Identifying them.** Nmap checks a list of telling ports on each device. NetLantern then asks the device to describe itself, for example over the Internet Printing Protocol or a TV's own information page.
 3. **Explaining them.** Rules in [`src/classify.rs`](src/classify.rs) turn those findings into a category, a list of actions and a list of warnings. Every clue counts towards a category, and the one with the most points wins. With too few clues, the device stays unknown.
 
-NetLantern only reads what devices tell every visitor. It never tries to log in, not even anonymously, and it changes no settings. Logins that you write down are only stored, never used. The bundled Nmap contains only the 21 identification scripts that NetLantern uses, and no password lists. A port scan is still visible to security software, and very old or sensitive equipment can react badly to one.
+NetLantern only reads what devices tell every visitor. It never tries to log in, not even anonymously, and it changes no settings. Logins that you write down are only stored, never used. The one exception is the SNMP access code, which is sent to that device when you select **Read**. The bundled Nmap contains only the 21 identification scripts that NetLantern uses, and no password lists. A port scan is still visible to security software, and very old or sensitive equipment can react badly to one.
 
 ## Build
 

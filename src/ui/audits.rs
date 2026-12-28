@@ -288,6 +288,7 @@ impl App {
         match self.store.load(id) {
             Ok(audit) => {
                 self.deep = None;
+                self.snmp = None;
                 self.devices = audit.devices();
                 self.selected = self.devices.first().map(|d| d.ip);
                 self.audit = audit;

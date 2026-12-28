@@ -184,6 +184,55 @@ pub struct TvInfo {
     pub os: String,
 }
 
+/// A network socket of a switch or another device.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetPort {
+    pub name: String,
+    /// What the administrator wrote about it.
+    pub note: String,
+    pub up: bool,
+    /// Megabits per second. Zero if unknown.
+    pub megabits: u32,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpsInfo {
+    pub model: String,
+    /// Percent.
+    pub charge: Option<u8>,
+    /// How long the battery would last, in minutes.
+    pub minutes: Option<u32>,
+    /// Percent of what the UPS can deliver.
+    pub load: Option<u8>,
+    /// Degrees Celsius.
+    pub temperature: Option<i32>,
+    pub on_battery: bool,
+    pub low: bool,
+    /// The battery is worn out.
+    pub replace: bool,
+}
+
+/// What a device told over SNMP, after the user gave its access code.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SnmpInfo {
+    pub description: String,
+    pub name: String,
+    pub contact: String,
+    pub location: String,
+    /// Seconds since it was switched on.
+    pub uptime: Option<u64>,
+    pub ups: Option<UpsInfo>,
+    pub supplies: Vec<Supply>,
+    pub ports: Vec<NetPort>,
+    /// The access code is one that everyone tries first.
+    pub common_code: bool,
+    /// The device was too slow to tell everything.
+    pub unfinished: bool,
+}
+
 /// Everything learned about one address, before it is interpreted.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -209,9 +258,16 @@ pub struct Evidence {
     pub mdns: Vec<MdnsService>,
     pub printer: Option<PrinterInfo>,
     pub tv: Option<TvInfo>,
+    pub snmp: Option<SnmpInfo>,
 }
 
 impl Evidence {
+    /// Ink and toner levels, from the first source that knows them.
+    pub fn supplies(&self) -> &[Supply] {
+        let printer = self.printer.as_ref().map_or(&[][..], |p| &p.supplies);
+        if printer.is_empty() { self.snmp.as_ref().map_or(&[], |s| &s.supplies) } else { printer }
+    }
+
     pub fn port(&self, number: u16) -> Option<&Port> {
         self.ports.iter().find(|p| p.number == number)
     }

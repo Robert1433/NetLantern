@@ -98,7 +98,16 @@ fn changes(old: &Device, new: &Device) -> Vec<Change> {
     // A deeper scan looks at more. Only what both scans checked can be compared.
     let both_deep = old.evidence.deep && new.evidence.deep;
     let coverage = old.evidence.coverage.min(new.evidence.coverage);
-    let usual = |device| usual_part(device, both_deep, coverage);
+    let both_snmp = old.evidence.snmp.is_some() && new.evidence.snmp.is_some();
+    let usual = |device: &Device| {
+        let mut device = usual_part(device, both_deep, coverage);
+        if !both_snmp && device.evidence.snmp.take().is_some() {
+            let chosen = device.chosen;
+            device = Device::new(device.ip, device.evidence, device.stage);
+            device.choose(chosen);
+        }
+        device
+    };
     let (old, new) = (&usual(old), &usual(new));
     let mut list = Vec::new();
     let mut add = |text: String, alert| list.push(Change { text, alert });
@@ -161,9 +170,8 @@ fn usual_part(device: &Device, deep: bool, coverage: u8) -> Device {
 
 /// Warnings about security. Ink levels change all the time and say nothing here.
 pub fn security(device: &Device) -> Vec<&str> {
-    let is_ink = |e: &Evidence, w: &str| {
-        e.printer.iter().flat_map(|p| &p.supplies).any(|s| !s.name.is_empty() && w.starts_with(&s.name))
-    };
+    let is_ink =
+        |e: &Evidence, w: &str| e.supplies().iter().any(|s| !s.name.is_empty() && w.starts_with(&s.name));
     device.report.warnings.iter().map(String::as_str).filter(|w| !is_ink(&device.evidence, w)).collect()
 }
 

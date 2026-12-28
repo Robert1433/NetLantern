@@ -6,6 +6,7 @@ mod detail;
 mod files;
 mod list;
 mod report;
+mod snmp;
 pub mod theme;
 
 use crate::actions;
@@ -75,6 +76,9 @@ pub struct App {
     nmap: Option<Nmap>,
     scan: Option<Scan>,
     deep: Option<(Ipv4Addr, Scan)>,
+    /// A device being asked over SNMP, and what went wrong the last time.
+    snmp: Option<(Ipv4Addr, Scan)>,
+    snmp_problem: Option<(Ipv4Addr, String)>,
     discovering: bool,
     scanned: bool,
     devices: Vec<Device>,
@@ -118,6 +122,8 @@ impl App {
             nmap: None,
             scan: None,
             deep: None,
+            snmp: None,
+            snmp_problem: None,
             discovering: false,
             scanned: false,
             devices: Vec::new(),
@@ -138,6 +144,7 @@ impl App {
             app.touch();
             app.save_now();
             app.scanned = true;
+            app.live = true;
             app.selected = app.devices.get(index).map(|d| d.ip);
         }
         app.refresh_history();
@@ -172,6 +179,8 @@ impl App {
         self.filter = None;
         self.selected = None;
         self.deep = None;
+        self.snmp = None;
+        self.snmp_problem = None;
         self.problem = None;
         self.scanned = true;
         self.discovering = true;
@@ -196,8 +205,17 @@ impl App {
         if let Some((_, scan)) = &self.deep {
             events.extend(scan.events.try_iter().map(|e| (false, e)));
         }
+        if let Some((ip, scan)) = &self.snmp
+            && let Some(Event::Snmp(result)) = scan.events.try_iter().next()
+        {
+            let ip = *ip;
+            self.snmp = None;
+            self.receive_snmp(ip, result);
+        }
         for (main, event) in events {
             match event {
+                // Handled above.
+                Event::Snmp(_) => {}
                 Event::NmapReady(Ok(nmap)) => self.nmap = Some(nmap),
                 Event::NmapReady(Err(e)) | Event::Problem(e) => self.problem = Some(e),
                 Event::Discovering => self.discovering = true,

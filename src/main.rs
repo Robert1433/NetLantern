@@ -109,7 +109,7 @@ fn cli() {
                     println!("    ! {w}");
                 }
             }
-            scan::Event::Updated(_) => {}
+            scan::Event::Updated(_) | scan::Event::Snmp(_) => {}
             scan::Event::Finished => println!("\n[{t:.1}s] Finished"),
         }
     }

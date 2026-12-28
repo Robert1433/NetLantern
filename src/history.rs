@@ -62,6 +62,8 @@ pub struct Annotation {
     pub status: Status,
     pub notes: String,
     pub logins: Vec<Login>,
+    /// The access code for SNMP. As secret as a password.
+    pub snmp_code: String,
     /// When the user last changed it, in seconds since 1970. Zero if never.
     pub edited: u64,
 }
@@ -85,6 +87,7 @@ impl Annotation {
             && self.status == Status::Open
             && self.notes.trim().is_empty()
             && self.logins.iter().all(Login::is_empty)
+            && self.snmp_code.is_empty()
     }
 }
 
@@ -362,6 +365,7 @@ mod tests {
             status: Status::Problem,
             notes: "Line 1\nLine 2".into(),
             logins: vec![login],
+            snmp_code: "example".into(),
             edited: 0,
         };
         audit.annotations.insert(IP, note);

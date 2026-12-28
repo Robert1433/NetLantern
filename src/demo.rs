@@ -41,6 +41,23 @@ pub fn devices() -> Vec<Device> {
             Evidence {
                 dns_name: "switch-1.example".into(),
                 ports: vec![port(22, "ssh", "Cisco SSH"), titled(80, "Switch")],
+                snmp: Some(SnmpInfo {
+                    location: "Server room".into(),
+                    uptime: Some(41 * 86_400),
+                    ports: (1..=8)
+                        .map(|n| NetPort {
+                            name: format!("Gi0/{n}"),
+                            note: match n {
+                                1 => "To the router".into(),
+                                2 => "Server".into(),
+                                _ => String::new(),
+                            },
+                            up: n <= 5,
+                            megabits: if n <= 2 { 1000 } else { 100 },
+                        })
+                        .collect(),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
         ),
@@ -50,6 +67,18 @@ pub fn devices() -> Vec<Device> {
             Evidence {
                 dns_name: "server-room-ups.example".into(),
                 ports: vec![titled(80, "APC | Log On")],
+                snmp: Some(SnmpInfo {
+                    ups: Some(UpsInfo {
+                        model: "Smart-UPS 1500".into(),
+                        charge: Some(100),
+                        minutes: Some(42),
+                        load: Some(31),
+                        temperature: Some(27),
+                        replace: true,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
         ),
@@ -204,6 +233,7 @@ pub fn audit() -> Audit {
             status: Status::Problem,
             notes: "Reception, ground floor. Remote Desktop should be limited to the office network.".into(),
             logins: vec![login],
+            snmp_code: String::new(),
             edited: 0,
         },
     );

@@ -19,6 +19,7 @@ const PARALLEL: usize = 6;
 pub enum Event {
     NmapReady(Result<Nmap, String>),
     Discovering,
+    /// The devices of one network.
     Found(Vec<Device>),
     Updated(Device),
     Problem(String),
@@ -66,8 +67,9 @@ fn start(notify: Notify, work: impl FnOnce(&Reporter, &AtomicBool) + Send + 'sta
     Scan { events, cancel }
 }
 
-/// Scans a whole network. `nmap` is prepared first when it is not ready yet.
-pub fn network(network: Network, nmap: Option<Nmap>, notify: Notify) -> Scan {
+/// Scans whole networks, one after another. `nmap` is prepared first when it is not
+/// ready yet.
+pub fn networks(networks: Vec<Network>, nmap: Option<Nmap>, notify: Notify) -> Scan {
     start(notify, move |reporter, cancel| {
         let nmap = nmap.or_else(|| {
             let result = Nmap::prepare();
@@ -75,14 +77,20 @@ pub fn network(network: Network, nmap: Option<Nmap>, notify: Notify) -> Scan {
             reporter.send(Event::NmapReady(result));
             ready
         });
-        reporter.send(Event::Discovering);
-        let found = discover(&network, nmap.as_ref(), reporter, cancel);
-        if cancel.load(Ordering::Relaxed) {
-            return;
+        let mut all = Vec::new();
+        for network in networks {
+            reporter.send(Event::Discovering);
+            let found = discover(&network, nmap.as_ref(), reporter, cancel);
+            if cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let list = found.iter().map(|(ip, e)| Device::new(*ip, e.clone(), Stage::Waiting)).collect();
+            reporter.send(Event::Found(list));
+            all.push((network, found));
         }
-        let list = found.iter().map(|(ip, e)| Device::new(*ip, e.clone(), Stage::Waiting)).collect();
-        reporter.send(Event::Found(list));
-        identify_all(&network, found, nmap.as_ref(), reporter, cancel);
+        for (network, found) in all {
+            identify_all(&network, found, nmap.as_ref(), reporter, cancel);
+        }
     })
 }
 
@@ -119,9 +127,13 @@ fn discover(
     // Four independent ways of finding devices; each one catches some that others miss.
     let (hosts, macs, upnp, bonjour) = std::thread::scope(|scope| {
         let hosts = scope.spawn(|| nmap.map(|n| n.discover(network, cancel)));
-        let macs = scope.spawn(|| os::arp_sweep(source, &network.hosts(), cancel));
-        let upnp = scope.spawn(move || ssdp::discover(source));
-        let bonjour = scope.spawn(move || mdns::discover(source));
+        // These do not cross a router.
+        let near = !network.routed;
+        let sweep =
+            move || if near { os::arp_sweep(source, &network.hosts(), cancel) } else { BTreeMap::new() };
+        let macs = scope.spawn(sweep);
+        let upnp = scope.spawn(move || if near { ssdp::discover(source) } else { Default::default() });
+        let bonjour = scope.spawn(move || if near { mdns::discover(source) } else { Default::default() });
         (hosts.join(), macs.join(), upnp.join(), bonjour.join())
     });
 
@@ -148,9 +160,11 @@ fn discover(
             evidence.mdns = info.services;
         }
     }
-    let own = found.entry(network.ip).or_default();
-    own.is_self = true;
-    own.netbios_name = os::host_name();
+    if !network.routed {
+        let own = found.entry(network.ip).or_default();
+        own.is_self = true;
+        own.netbios_name = os::host_name();
+    }
     for (ip, evidence) in &mut found {
         evidence.unfinished = true;
         evidence.is_gateway = network.gateway == Some(*ip);
@@ -168,7 +182,11 @@ fn identify_all(
     reporter: &Reporter,
     cancel: &AtomicBool,
 ) {
-    let missing: Vec<Ipv4Addr> = network.hosts().into_iter().filter(|ip| !found.contains_key(ip)).collect();
+    let missing: Vec<Ipv4Addr> = if network.routed {
+        Vec::new()
+    } else {
+        network.hosts().into_iter().filter(|ip| !found.contains_key(ip)).collect()
+    };
     let queue: Mutex<Vec<(Ipv4Addr, Evidence)>> = Mutex::new(found.into_iter().rev().collect());
     let still_looking = AtomicBool::new(true);
     let failures = AtomicUsize::new(0);
@@ -198,7 +216,7 @@ fn identify_all(
                         continue;
                     };
                     reporter.send(Event::Updated(Device::new(ip, evidence.clone(), Stage::Scanning)));
-                    if let Some((name, group)) = netbios::lookup(network.ip, ip)
+                    if let Some((name, group)) = netbios::lookup(network.source(), ip)
                         && !evidence.is_self
                     {
                         evidence.netbios_name = name;

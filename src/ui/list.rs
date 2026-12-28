@@ -19,7 +19,9 @@ impl App {
         );
         let done = self.devices.iter().filter(|d| d.stage == Stage::Done).count();
         let total = self.devices.len();
-        let status = if self.scan.is_some() {
+        let status = if self.discovering {
+            format!("Looking in the next network. {total} devices so far")
+        } else if self.scan.is_some() {
             format!("Identifying devices: {done} of {total}")
         } else if total == 1 {
             "1 device".to_owned()

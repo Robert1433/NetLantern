@@ -24,6 +24,10 @@ const PORTS: &str = "21-23,53,80-82,88,111,135,139,443,445,515,548,554,631,873,1
 8123,8200,8291,8443,8554,8728,8883,8888,9000,9080,9090,9100,9197,9295,9999,10000,22000,27017,\
 32400,34567,37777,47984,47989,49152,55000,62078";
 
+/// Ports that tell whether a device exists. Most devices answer on one of them, even
+/// if only to refuse.
+const ROUTED_PORTS: &str = "22,23,80,135,139,443,445,554,3389,5060,8080,9100,62078";
+
 /// Goes up when a scan starts to check more, so that audits from before are not
 /// compared on things they never looked at. Version 0.2.0 saved nothing, which reads as 0.
 pub const COVERAGE: u8 = 1;
@@ -231,6 +235,15 @@ fn discover_args(network: &Network, raw: bool) -> Vec<String> {
     if !raw {
         args.push("--unprivileged".into());
     }
+    if network.routed {
+        // Nothing but answers to these can show a device behind a router. Without a rate,
+        // waiting for unused addresses takes longer than the whole scan is allowed to.
+        args.push(format!("-PS{ROUTED_PORTS}"));
+        args.extend(["--min-rate", "500", "--max-rtt-timeout", "700ms"].map(str::to_owned));
+        if raw {
+            args.push("-PE".into());
+        }
+    }
     args.push(network.cidr());
     args
 }
@@ -396,6 +409,7 @@ mod tests {
             prefix: 24,
             gateway: None,
             dns: vec![[8, 8, 8, 8].into()],
+            routed: false,
         };
         let args = discover_args(&network, false);
         assert!(args.contains(&"-n".to_owned()) && !args.contains(&"--dns-servers".to_owned()));
@@ -404,6 +418,11 @@ mod tests {
         let at = args.iter().position(|a| a == "--dns-servers").unwrap();
         assert_eq!(args[at + 1], "10.0.0.1");
         assert!(!args.contains(&"-n".to_owned()));
+        assert!(!args.iter().any(|a| a.starts_with("-PS")));
+        network.routed = true;
+        let args = discover_args(&network, false);
+        assert!(args.iter().any(|a| a.starts_with("-PS")) && args.contains(&"--min-rate".to_owned()));
+        assert_eq!(args.last().unwrap(), "10.0.0.0/24");
     }
 
     const SAMPLE: &str = r#"<?xml version="1.0"?><!DOCTYPE nmaprun>

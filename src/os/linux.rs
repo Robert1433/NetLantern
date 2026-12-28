@@ -370,7 +370,7 @@ pub fn networks() -> Vec<Network> {
             }
             let adapter = CStr::from_ptr(a.ifa_name).to_string_lossy().into_owned();
             let (metric, gateway) = routes.get(&adapter).map_or((u32::MAX, None), |r| (r.0, Some(r.1)));
-            found.push((metric, Network { adapter, ip, prefix, gateway, dns: dns.clone() }));
+            found.push((metric, Network { adapter, ip, prefix, gateway, dns: dns.clone(), routed: false }));
         }
         libc::freeifaddrs(list);
     }

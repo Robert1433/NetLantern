@@ -84,7 +84,7 @@ fn cli() {
     };
     println!("Scanning {} on {}", network.cidr(), network.adapter);
     let started = std::time::Instant::now();
-    let scan = scan::network(network, None, std::sync::Arc::new(|| {}));
+    let scan = scan::networks(vec![network], None, std::sync::Arc::new(|| {}));
     for event in &scan.events {
         let t = started.elapsed().as_secs_f32();
         match event {

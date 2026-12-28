@@ -3,6 +3,10 @@
 use crate::model::Mac;
 use crate::os;
 use std::net::{Ipv4Addr, UdpSocket};
+
+/// The largest range that is scanned: 1024 addresses.
+const LARGEST: u8 = 22;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Network {
     pub adapter: String,
@@ -11,13 +15,50 @@ pub struct Network {
     pub gateway: Option<Ipv4Addr>,
     /// The name servers this network uses, wherever they are.
     pub dns: Vec<Ipv4Addr>,
+    /// The user typed this range. It is behind a router, for example another VLAN, so
+    /// this computer has no address in it and `ip` is only the first of the range.
+    pub routed: bool,
 }
 
 impl Network {
+    /// A range that the user typed, such as `10.0.20.0/24`.
+    pub fn parse(text: &str, dns: &[Ipv4Addr]) -> Result<Self, String> {
+        let example = "Type a range such as 10.0.20.0/24.";
+        let (ip, prefix) = text.trim().split_once('/').ok_or(example)?;
+        let ip: Ipv4Addr = ip.trim().parse().map_err(|_| example)?;
+        let prefix: u8 = prefix.trim().parse().ok().filter(|p| *p <= 32).ok_or(example)?;
+        if prefix < LARGEST {
+            return Err(format!("This range is too large. Use /{LARGEST} or a higher number."));
+        }
+        let mut network = Self {
+            adapter: "Added range".into(),
+            ip,
+            prefix,
+            gateway: None,
+            dns: dns.to_vec(),
+            routed: true,
+        };
+        network.ip = network.base();
+        // A private range cannot end outside the private addresses, because it is small.
+        if !network.ip.is_private() {
+            return Err("Only private ranges can be added (10.x, 172.16-31.x and 192.168.x).".into());
+        }
+        Ok(network)
+    }
+
+    /// The address to ask from.
+    pub fn source(&self) -> Ipv4Addr {
+        if self.routed { Ipv4Addr::UNSPECIFIED } else { self.ip }
+    }
+
+    pub fn overlaps(&self, other: &Network) -> bool {
+        self.contains(other.base()) || other.contains(self.base())
+    }
+
     /// The range to scan. Anything larger than a /22 is narrowed to the /24
     /// around this computer, so a scan never covers thousands of addresses.
     pub fn scan_prefix(&self) -> u8 {
-        if self.prefix < 22 { 24 } else { self.prefix }
+        if self.prefix < LARGEST { 24 } else { self.prefix }
     }
 
     pub fn base(&self) -> Ipv4Addr {
@@ -83,7 +124,14 @@ mod tests {
     use super::*;
 
     fn network(ip: [u8; 4], prefix: u8) -> Network {
-        Network { adapter: "test".into(), ip: ip.into(), prefix, gateway: None, dns: Vec::new() }
+        Network {
+            adapter: "test".into(),
+            ip: ip.into(),
+            prefix,
+            gateway: None,
+            dns: Vec::new(),
+            routed: false,
+        }
     }
 
     #[test]
@@ -94,6 +142,23 @@ mod tests {
         assert_eq!(hosts.len(), 254);
         assert_eq!(hosts[0], Ipv4Addr::new(10, 0, 0, 1));
         assert_eq!(hosts[253], Ipv4Addr::new(10, 0, 0, 254));
+    }
+
+    #[test]
+    fn typed_ranges_are_checked() {
+        let range = |text| Network::parse(text, &[]);
+        assert_eq!(range(" 10.0.20.7/24 ").unwrap().cidr(), "10.0.20.0/24");
+        assert_eq!(range("10.0.0.5/32").unwrap().hosts(), [Ipv4Addr::new(10, 0, 0, 5)]);
+        for wrong in ["", "10.0.0.0", "10.0.0/24", "10.0.0.0/33", "10.0.0.0/x", "10.0.0.0/8", "8.8.8.0/24"] {
+            assert!(range(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn overlapping_ranges_are_noticed() {
+        let (a, b) = (network([10, 0, 0, 7], 24), Network::parse("10.0.0.128/25", &[]).unwrap());
+        assert!(a.overlaps(&b) && b.overlaps(&a) && a.overlaps(&a));
+        assert!(!a.overlaps(&Network::parse("10.0.1.0/24", &[]).unwrap()));
     }
 
     #[test]

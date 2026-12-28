@@ -3,6 +3,7 @@
 use crate::history::{Annotation, Audit, Identity};
 use crate::model::{Device, Evidence, Kind};
 use crate::nmap;
+use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
 
 /// One device, as the comparison shows it.
@@ -26,14 +27,14 @@ pub struct Comparison {
     pub removed: Vec<Entry>,
     pub changed: Vec<(Entry, Vec<Change>)>,
     pub same: usize,
-    /// The audits cover different addresses, so most devices will differ.
+    /// One of the audits covers addresses that the other does not.
     pub other_network: bool,
 }
 
 pub fn compare(old: &Audit, new: &Audit) -> Comparison {
     let (before, after) = (old.devices(), new.devices());
     let pairs = pair(&before, &after);
-    let mut result = Comparison { other_network: range(old) != range(new), ..Default::default() };
+    let mut result = Comparison { other_network: ranges(old) != ranges(new), ..Default::default() };
     for (i, device) in before.iter().enumerate() {
         if !pairs.iter().any(|p| p.0 == i) {
             result.removed.push(entry(device, old));
@@ -54,9 +55,9 @@ pub fn compare(old: &Audit, new: &Audit) -> Comparison {
     result
 }
 
-/// The addresses of an audit, without the name of the network adapter.
-fn range(audit: &Audit) -> &str {
-    audit.network.rsplit('·').next().unwrap_or_default().trim()
+/// The ranges of an audit, without the name of the network adapter.
+fn ranges(audit: &Audit) -> BTreeSet<&str> {
+    audit.network.rsplit('·').next().unwrap_or_default().split(',').map(str::trim).collect()
 }
 
 fn entry(device: &Device, audit: &Audit) -> Entry {
@@ -234,6 +235,14 @@ mod tests {
             ]
         );
         assert!(!c.other_network);
+    }
+
+    #[test]
+    fn the_order_of_networks_does_not_matter() {
+        let other = |a: &str, b: &str| compare(&Audit::new(a.into()), &Audit::new(b.into())).other_network;
+        assert!(!other("Wi-Fi  ·  192.0.2.0/24", "Ethernet  ·  192.0.2.0/24"));
+        assert!(!other("192.0.2.0/24, 10.0.9.0/24", "10.0.9.0/24, 192.0.2.0/24"));
+        assert!(other("Wi-Fi  ·  192.0.2.0/24", "192.0.2.0/24, 10.0.9.0/24"));
     }
 
     #[test]

@@ -106,7 +106,10 @@ fn show(ui: &mut Ui, p: Palette, result: &Comparison) {
     };
     ui.add_space(12.0);
     if result.other_network {
-        muted(ui, "These audits cover different networks, so most devices will be listed as new or missing.");
+        muted(
+            ui,
+            "These audits do not cover the same networks. Devices in a network that only one of them covers are listed as new or missing.",
+        );
     }
     let same = result.same;
     muted(ui, &format!("{same} {} without changes", if same == 1 { "device" } else { "devices" }));

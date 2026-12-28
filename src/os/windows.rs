@@ -333,7 +333,14 @@ pub fn networks() -> Vec<Network> {
                 {
                     found.push((
                         a.Ipv4Metric,
-                        Network { adapter: from_wide(a.FriendlyName), ip, prefix, gateway, dns: dns.clone() },
+                        Network {
+                            adapter: from_wide(a.FriendlyName),
+                            ip,
+                            prefix,
+                            gateway,
+                            dns: dns.clone(),
+                            routed: false,
+                        },
                     ));
                 }
                 u = (*u).Next;
